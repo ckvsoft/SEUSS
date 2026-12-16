@@ -649,12 +649,26 @@ class SEUSS:
         grid_demand = None
         if getattr(self.config, "grid_tariff_enabled", False):
             shaving = False
+            shaving_cap = 0.0
             try:
                 if essunit is not None and \
                         hasattr(essunit, "get_demand_control"):
-                    _, _, shaving = essunit.get_demand_control()
+                    dc = essunit.get_demand_control()
+                    if len(dc) > 2:
+                        shaving = dc[2]
+                    if len(dc) > 3:
+                        shaving_cap = dc[3]
             except Exception:
                 shaving = False
+                shaving_cap = 0.0
+            try:
+                _hard_state = float(getattr(
+                    self.config, "grid_demand_peak_limit_w", 0.0) or 0.0)
+                _cap_state = float(shaving_cap or 0.0)
+            except (TypeError, ValueError):
+                _hard_state, _cap_state = 0.0, 0.0
+            _effective_cap = (
+                _cap_state if 0 < _cap_state < _hard_state else _hard_state)
             grid_demand = {
                 "enabled": True,
                 "hard_limit_w": getattr(
@@ -662,6 +676,9 @@ class SEUSS:
                 "charge_target_w": getattr(
                     self.config, "grid_demand_peak_target_w", 0.0),
                 "shaving": bool(shaving),
+                "shaving_cap_w": _effective_cap,
+                "soft_shaving": bool(
+                    shaving and 0 < _cap_state < _hard_state),
             }
             # Measured demand (running quarter average, monthly peak)
             # from the powerconsumption tracker.
@@ -883,6 +900,8 @@ class SEUSS:
         except (TypeError, ValueError):
             hard, target = 0.0, 0.0
         shaving = bool(getattr(self.config, "grid_demand_peak_shaving", False))
+        soc = None
+        venus_min_soc = None
         if shaving:
             try:
                 floor = float(getattr(
@@ -894,6 +913,18 @@ class SEUSS:
                 soc = essunit.get_soc()
             except Exception:
                 soc = None
+            # SEUSS reads its SOC values from Venus: the ESS minimum
+            # SOC is the internal loop's hard discharge stop. A SEUSS
+            # config floor below it would keep permitting (and
+            # logging) shaving the hardware no longer delivers --
+            # fold the Venus minimum in as a lower bound for both
+            # tiers (effective floor = max(config, Venus)).
+            try:
+                venus_min_soc = essunit.get_battery_minimum_soc_limit()
+            except Exception:
+                venus_min_soc = None
+            from core.griddemand import effective_soc_floor
+            floor = effective_soc_floor(floor, venus_min_soc)
             # Protect the pack: no forced discharge at/below the floor,
             # and none when SOC is unknown (degraded data).
             if soc is None:
@@ -903,14 +934,41 @@ class SEUSS:
                     shaving = float(soc) > floor
                 except (TypeError, ValueError):
                     shaving = False
+        # Two-tier cap: the soft bonus tier (target under the hard
+        # limit) only while it is still reachable this month and the
+        # SOC sits above the higher soft floor. Any doubt -> hard cap
+        # (the bonus is nice to have, the hard limit is a must).
+        shaving_cap_w = hard
+        if shaving and bool(getattr(
+                self.config, "grid_demand_peak_soft_shaving", False)):
+            month_peak_w = None
+            try:
+                pc = self.power_consumption_manager.get_instance()
+                tracker = getattr(pc, "grid_demand", None)
+                if tracker is not None:
+                    month_peak_w = tracker.get_status().get("month_peak_w")
+            except Exception:
+                month_peak_w = None
+            try:
+                soft_floor = float(getattr(
+                    self.config,
+                    "grid_demand_peak_soft_shaving_min_soc_percent", 50.0))
+            except (TypeError, ValueError):
+                soft_floor = 50.0
+            from core.griddemand import effective_soc_floor
+            soft_floor = effective_soc_floor(soft_floor, venus_min_soc)
+            from core.griddemand import effective_shaving_cap_w
+            shaving_cap_w = effective_shaving_cap_w(
+                hard, target, True, soc, soft_floor, month_peak_w)
         if self._is_observation_mode(essunit):
             self.logger.log.info(
                 f"[OBSERVATION] Would set grid demand control "
                 f"(limit {hard:.0f} W, charge-cap {target:.0f} W, "
-                f"shaving {'on' if shaving else 'off'})")
+                f"shaving {'on' if shaving else 'off'}, "
+                f"shave-cap {shaving_cap_w:.0f} W)")
             return
         try:
-            essunit.set_demand_control(hard, target, shaving)
+            essunit.set_demand_control(hard, target, shaving, shaving_cap_w)
         except Exception as e:
             self.logger.log.warning(f"Grid demand control failed: {e}")
 

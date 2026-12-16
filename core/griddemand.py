@@ -187,3 +187,74 @@ class GridDemandTracker:
             "month_key": self.month_key,
             "month_peak_w": round(self.month_peak_w, 1),
         }
+
+
+def effective_shaving_cap_w(hard_w, soft_w, soft_enabled, soc_percent,
+                            soft_floor_percent, month_peak_w):
+    """
+    Two-tier demand charge: pick the import cap the keeper shaves to.
+
+      hard_w    MUST tier (e.g. 10000 W): exceeding it even once in a
+                15-minute block triggers the penalty tariff for the
+                whole month -- always defended, never traded away.
+      soft_w    bonus tier (e.g. 5000 W): staying below it all month
+                earns the lower network fee. Nice to have only.
+
+    The soft tier shaves house peaks down to soft_w ONLY while the
+    bonus is still reachable -- the closed-block month peak is still
+    below soft_w (a single block at/over soft_w has already closed
+    the bonus for this month; fighting on would only drain the pack)
+    -- AND the SOC is above the soft floor, which sits deliberately
+    above the hard-tier floor so the MUST reserve is never spent
+    chasing the bonus. Every doubt (unknown SOC, unknown month peak,
+    soft not configured / not below the hard limit) falls back to
+    the hard cap: the bonus is optional, the penalty is not.
+    """
+    try:
+        hard = float(hard_w or 0.0)
+    except (TypeError, ValueError):
+        hard = 0.0
+    if not soft_enabled or hard <= 0.0:
+        return hard
+    try:
+        soft = float(soft_w or 0.0)
+        if soft <= 0.0 or soft >= hard:
+            return hard
+        if soc_percent is None or month_peak_w is None:
+            return hard
+        if float(soc_percent) <= float(soft_floor_percent):
+            return hard
+        if float(month_peak_w) >= soft:
+            return hard
+    except (TypeError, ValueError):
+        return hard
+    return soft
+
+
+def effective_soc_floor(config_floor_percent, venus_min_soc_percent):
+    """
+    Effective SOC floor (%) for a shaving tier: the higher of the
+    SEUSS config floor and the Venus ESS MinimumSocLimit.
+
+    The Venus minimum is the internal loop's hard stop -- the pack
+    never discharges below it, for any reason. A SEUSS floor below
+    it would be dead configuration: SEUSS would keep clamping (and
+    log shaving as active) while the inverter has already stopped
+    discharging and the grid import sails over the limit. Taking
+    the max keeps the SEUSS permission and the hardware stop at the
+    same SOC, and a Venus minimum ABOVE a tier's config floor simply
+    wins -- e.g. Venus 60 % with SEUSS hard 30 % / soft 50 % floors
+    gives effective floors of 60 % / 60 %; raising the soft config
+    floor to 75 % reserves the 60-75 % band for the hard tier only.
+    Unknown Venus value -> the config floor alone.
+    """
+    try:
+        floor = float(config_floor_percent)
+    except (TypeError, ValueError):
+        floor = 0.0
+    if venus_min_soc_percent is not None:
+        try:
+            floor = max(floor, float(venus_min_soc_percent))
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, min(100.0, floor))

@@ -141,6 +141,16 @@ class Config(Singleton):
         # phase, prioritise discharge to the most expensive blocks only;
         # cheaper expensive-phase hours fall back to grid.
         "smart_discharge_priority_to_expensive_hours": False,
+        # Peak-shaving only (opt-in): NO price-based discharge at all.
+        # The expensive-hour discharge blocks AND the surplus rule are
+        # both suppressed, so the battery is never granted to serve the
+        # house load for price reasons. The only remaining discharge
+        # is the grid demand limiter below (grid_demand_peak_shaving):
+        # in HOLD/CHARGE the keeper clamps the grid setpoint to the
+        # peak limit and the pack covers the excess above it. Grid
+        # charging (reserve refill) is unchanged. Default OFF = the
+        # historical behaviour (discharge in expensive hours).
+        "peak_shaving_only": False,
         # Setpoint-Keeper refresh cadence (seconds). On hub4 firmware
         # (Venus 3.5x+) charging is driven through the RAM grid-
         # setpoint override (/hub4/0/Overrides/Setpoint): SEUSS
@@ -174,10 +184,11 @@ class Config(Singleton):
         # load. The monthly maximum 15-minute average can therefore never
         # exceed this -- that is the "never exceed" guarantee.
         "grid_demand_peak_limit_w": 10000.0,
-        # Soft target (W) the CHARGE path aims for: grid-charging is
-        # throttled so charge + house stays at/below this. 0 disables the
-        # soft cap (the hard limit still applies). This is the "bonus
-        # under 5 kW" zone -- not a forced discharge.
+        # Soft target (W): the "bonus under 5 kW" tier. The CHARGE path
+        # always aims for it (grid-charging throttled so charge + house
+        # stays at/below this); the battery only shaves house peaks
+        # down to it when the soft tier below is enabled. 0 disables
+        # the soft cap (the hard limit still applies).
         "grid_demand_peak_target_w": 5000.0,
         # Let the battery shave house peaks: when the load alone would
         # exceed the limit, discharge the difference (only above the SOC
@@ -187,6 +198,23 @@ class Config(Singleton):
         # SOC floor (%) for peak-shaving discharge. At or below this the
         # pack is protected and an over-limit load is allowed (logged).
         "grid_demand_peak_shaving_min_soc_percent": 30.0,
+        # Soft (bonus) tier of the peak shaving (opt-in): two-tier
+        # demand charge -- staying under grid_demand_peak_target_w
+        # (e.g. 5 kW) all month earns the lower network fee, while
+        # exceeding grid_demand_peak_limit_w (e.g. 10 kW) even once
+        # triggers the penalty tariff for the whole month. The soft
+        # tier therefore shaves house peaks down to the TARGET as
+        # well, but ONLY while the bonus is still reachable (closed-
+        # block month peak below the target) and only above the
+        # higher SOC floor below -- the reserve for the hard tier
+        # must never be spent chasing the bonus. A single block over
+        # the target closes the bonus for the month; from then on
+        # only the hard limit is defended.
+        "grid_demand_peak_soft_shaving": False,
+        # SOC floor (%) for the SOFT tier. Deliberately higher than
+        # the hard-tier floor: bonus chasing stops well before the
+        # pack's peak-shaving reserve is touched.
+        "grid_demand_peak_soft_shaving_min_soc_percent": 50.0,
         # Grid work price (ct/kWh): the per-kWh energy component of the
         # network fee, plus the zone discount (%) and the two Austrian
         # low-price windows SNAP (Apr-Sep, 10-16h) and WiNAP (Oct-Mar,
@@ -446,6 +474,7 @@ class Config(Singleton):
             self.skip_charge_when_cheaper_cluster_coming = False
             self.skip_charge_for_upcoming_negative_prices = False
             self.smart_discharge_priority_to_expensive_hours = False
+            self.peak_shaving_only = False
             self.delay_grid_charging_below_active_soc_limit = False
             self.discharge_fallthrough_on_charge_veto = False
             # Charging strategy / economic-rule defaults (mirrored in
@@ -480,6 +509,8 @@ class Config(Singleton):
             self.grid_demand_peak_target_w = 5000.0
             self.grid_demand_peak_shaving = False
             self.grid_demand_peak_shaving_min_soc_percent = 30.0
+            self.grid_demand_peak_soft_shaving = False
+            self.grid_demand_peak_soft_shaving_min_soc_percent = 50.0
             self.grid_work_price_ct = 0.0
             self.grid_zone_discount_percent = 20.0
             self.grid_zone_snap_enabled = True
@@ -554,10 +585,12 @@ class Config(Singleton):
             ("skip_charge_when_cheaper_cluster_coming", False),
             ("skip_charge_for_upcoming_negative_prices", False),
             ("smart_discharge_priority_to_expensive_hours", False),
+            ("peak_shaving_only", False),
             ("delay_grid_charging_below_active_soc_limit", False),
             ("discharge_fallthrough_on_charge_veto", False),
             ("grid_tariff_enabled", False),
             ("grid_demand_peak_shaving", False),
+            ("grid_demand_peak_soft_shaving", False),
             ("grid_zone_snap_enabled", True),
             ("grid_zone_winap_enabled", True),
         ):
@@ -682,6 +715,7 @@ class Config(Singleton):
             ("grid_demand_peak_limit_w", 10000.0),
             ("grid_demand_peak_target_w", 5000.0),
             ("grid_demand_peak_shaving_min_soc_percent", 30.0),
+            ("grid_demand_peak_soft_shaving_min_soc_percent", 50.0),
             ("grid_work_price_ct", 0.0),
             ("grid_zone_discount_percent", 20.0),
         ):
@@ -697,6 +731,8 @@ class Config(Singleton):
         # SOC floor and discount in [0, 100].
         self.grid_demand_peak_shaving_min_soc_percent = max(
             0.0, min(100.0, self.grid_demand_peak_shaving_min_soc_percent))
+        self.grid_demand_peak_soft_shaving_min_soc_percent = max(
+            0.0, min(100.0, self.grid_demand_peak_soft_shaving_min_soc_percent))
         self.grid_zone_discount_percent = max(
             0.0, min(100.0, self.grid_zone_discount_percent))
         self.grid_work_price_ct = max(0.0, self.grid_work_price_ct)
