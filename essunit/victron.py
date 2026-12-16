@@ -329,7 +329,7 @@ class Victron(ESSUnit):
             keeper.set_hands_off()
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
-                           shaving=False):
+                           shaving=False, shaving_cap_w=0.0):
         """
         Grid demand limiter (demand charge) -> SetpointKeeper. hub4
         setpoint path only: the classic register backend does not own the
@@ -338,13 +338,13 @@ class Victron(ESSUnit):
         """
         if self.hub4_available():
             self._keeper().set_demand_control(
-                hard_limit_w, charge_target_w, shaving)
+                hard_limit_w, charge_target_w, shaving, shaving_cap_w)
             return True
         return False
 
     def get_demand_control(self):
-        """(hard_limit_w, charge_target_w, shaving) from the keeper.
-        Read-only: never creates a keeper."""
+        """(hard_limit_w, charge_target_w, shaving, shaving_cap_w) from
+        the keeper. Read-only: never creates a keeper."""
         if self.hub4_available():
             keeper = peek_keeper(self.unit_id)
             if keeper is not None:
@@ -352,7 +352,7 @@ class Victron(ESSUnit):
                     return keeper.get_demand_control()
                 except Exception:
                     pass
-        return (0.0, 0.0, False)
+        return (0.0, 0.0, False, 0.0)
 
     def set_discharge(self, status):
         try:

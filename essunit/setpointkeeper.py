@@ -61,10 +61,13 @@ Modes (effective per tick):
 Grid demand limiter (demand charge): when enabled by the evaluation
 cycle (set_demand_control), the CHARGE target is throttled so grid
 charging never adds beyond a cap, and (with shaving) the HOLD/CHARGE
-target is clamped to the hard limit so the internal loop discharges an
-over-limit house load. The monthly maximum 15-min average therefore
-never exceeds the hard limit unless the pack has no headroom (the SOC
-floor is folded in cycle-side).
+target is clamped so the internal loop discharges an over-limit house
+load. Two tiers: the clamp normally sits at the hard limit (exceeding
+it even once sets the month's penalty tariff); while the cycle pushes
+a lower soft shaving cap (bonus tier still reachable this month, SOC
+above the soft floor), the clamp sits there instead. The monthly
+maximum 15-min average therefore never exceeds the hard limit unless
+the pack has no headroom (the SOC floors are folded in cycle-side).
 
 Load/PV per tick from the GX MQTT feed (last known values; new data
 refreshes them, stale >120 s only WARNs and pins the last values --
@@ -185,10 +188,13 @@ class SetpointKeeper:
         # the evaluation cycle pushes fresh values every tick via
         # set_demand_control(). hard = absolute import ceiling (W),
         # charge = soft charge cap (W, 0 = off), shaving = allow battery
-        # discharge to shave an over-limit house load.
+        # discharge to shave an over-limit house load, shaving_cap = the
+        # two-tier effective shave target (0 = use hard; the soft bonus
+        # tier pushes the soft cap while it is still reachable).
         self._demand_hard_w = 0.0
         self._demand_charge_w = 0.0
         self._demand_shaving = False
+        self._demand_shaving_cap_w = 0.0
         self._terminating = False
         self._wake = threading.Event()
 
@@ -287,7 +293,7 @@ class SetpointKeeper:
             return (self._manual_active, self._manual_feedin_w)
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
-                           shaving=False):
+                           shaving=False, shaving_cap_w=0.0):
         """
         Grid demand limiter (demand charge). Pushed by the evaluation
         cycle each tick (the keeper is a process singleton and does NOT
@@ -306,31 +312,43 @@ class SetpointKeeper:
           shaving         allow the battery to discharge to keep the
                           grid import <= hard_limit_w in HOLD/CHARGE.
                           The cycle already folded the SOC floor in.
+          shaving_cap_w   two-tier effective shave target in W (0 =
+                          use hard_limit_w). The cycle pushes the soft
+                          bonus cap here while the bonus tier is still
+                          reachable (see griddemand.effective_shaving_
+                          cap_w); clamped to hard_limit_w in _run.
         """
         try:
             hard = max(0.0, float(hard_limit_w or 0.0))
             charge = max(0.0, float(charge_target_w or 0.0))
+            shave_cap = max(0.0, float(shaving_cap_w or 0.0))
         except (TypeError, ValueError):
-            hard, charge = 0.0, 0.0
+            hard, charge, shave_cap = 0.0, 0.0, 0.0
         with self._state_lock:
             changed = (abs(hard - self._demand_hard_w) > 0.5
                        or abs(charge - self._demand_charge_w) > 0.5
+                       or abs(shave_cap - self._demand_shaving_cap_w) > 0.5
                        or bool(shaving) != self._demand_shaving)
             self._demand_hard_w = hard
             self._demand_charge_w = charge
             self._demand_shaving = bool(shaving)
+            self._demand_shaving_cap_w = shave_cap
         if changed:
+            cap_note = (f" (soft shave cap {shave_cap:.0f} W)"
+                        if shave_cap > 0 and abs(shave_cap - hard) > 0.5
+                        else "")
             self.logger.log.info(
                 f"Grid demand control: limit {hard:.0f} W, "
                 f"charge-cap {charge:.0f} W, "
-                f"shaving {'on' if shaving else 'off'}.")
+                f"shaving {'on' if shaving else 'off'}{cap_note}.")
             self._wake.set()
 
     def get_demand_control(self):
-        """(hard_limit_w, charge_target_w, shaving) currently applied."""
+        """(hard_limit_w, charge_target_w, shaving, shaving_cap_w)
+        currently applied (shaving_cap_w 0 = shave to the hard limit)."""
         with self._state_lock:
             return (self._demand_hard_w, self._demand_charge_w,
-                    self._demand_shaving)
+                    self._demand_shaving, self._demand_shaving_cap_w)
 
     def update_manual_guard(self, allowed, reason=""):
         """
@@ -380,6 +398,7 @@ class SetpointKeeper:
                 demand_hard = self._demand_hard_w
                 demand_charge = self._demand_charge_w
                 demand_shaving = self._demand_shaving
+                demand_shaving_cap = self._demand_shaving_cap_w
 
             if hands_off:
                 mode = MODE_NONE
@@ -427,13 +446,19 @@ class SetpointKeeper:
                 target = max(0.0, house - pv)
 
             # Peak-shaving: when the battery may shave and the load alone
-            # would push the grid import over the hard limit, lower the
-            # target so the internal loop discharges the excess. Only the
-            # import side is touched (min), never a feed-in command.
+            # would push the grid import over the effective cap, lower
+            # the target so the internal loop discharges the excess.
+            # The effective cap is the soft bonus cap while the cycle
+            # pushes one (two-tier demand charge), else the hard limit;
+            # it is never allowed above the hard limit. Only the import
+            # side is touched (min), never a feed-in command.
             if (demand_shaving and demand_hard > 0
                     and target is not None
                     and mode in (MODE_CHARGE, MODE_HOLD)):
-                target = min(target, demand_hard)
+                cap = demand_hard
+                if 0 < demand_shaving_cap < demand_hard:
+                    cap = demand_shaving_cap
+                target = min(target, cap)
 
             if mode != MODE_NONE:
                 self._keep_alive()

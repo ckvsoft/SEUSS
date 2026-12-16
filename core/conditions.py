@@ -107,8 +107,15 @@ class Conditions:
             self.config.number_of_lowest_prices_for_charging,
             block_minutes=self.config.charging_block_minutes,
         )
+        # Peak-shaving only: no expensive-hour discharge blocks at all.
+        # NOTE: count 0 alone would NOT stop price discharge -- the
+        # surplus rule in _build_discharging_conditions is a standalone
+        # condition and is gated separately there.
+        discharge_count = (
+            0 if getattr(self.config, "peak_shaving_only", False)
+            else self.config.number_of_highest_prices_for_discharging)
         self._discharge_blocks = self.items.get_highest_discharging_blocks(
-            self.config.number_of_highest_prices_for_discharging,
+            discharge_count,
             block_minutes=self.config.discharging_block_minutes,
             exclude_blocks=self._charge_blocks,
             fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
@@ -254,6 +261,19 @@ class Conditions:
             )
 
     def _build_discharging_conditions(self):
+        # Peak-shaving only: suppress the WHOLE price-discharge path --
+        # the expensive-hour block conditions AND the standalone
+        # surplus condition below (which grants discharge whenever SOC
+        # exceeds the bridge reserve, block or not). With no condition
+        # matching, the discharge evaluation stays off and the keeper
+        # idles in HOLD, where the grid demand limiter's clamp is the
+        # only remaining discharge trigger.
+        if getattr(self.config, "peak_shaving_only", False):
+            self._discharge_allow_set = None
+            self.conditions_by_operation_mode["discharging"].update({
+                "Price discharge disabled (peak-shaving only)": lambda: False
+            })
+            return
         # Surplus check first -- pre-compute and stash a description.
         future_high = self.items.get_future_high_blocks_until_next_low(
             self._discharge_blocks, self._charge_blocks

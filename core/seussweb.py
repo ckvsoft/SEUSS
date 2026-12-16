@@ -272,7 +272,8 @@ class SEUSSWeb:
             block_minutes=self.config.charging_block_minutes,
         )
         discharge_blocks = self.market_items.get_highest_discharging_blocks(
-            self.config.number_of_highest_prices_for_discharging,
+            (0 if getattr(self.config, "peak_shaving_only", False)
+             else self.config.number_of_highest_prices_for_discharging),
             block_minutes=self.config.discharging_block_minutes,
             exclude_blocks=charge_blocks,
             fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
@@ -387,7 +388,8 @@ class SEUSSWeb:
             charge_blocks = blocks
             in_charge_block = any(b.is_active_now() for b in blocks)
             discharge_blocks = self.market_items.get_highest_discharging_blocks(
-                getattr(self.config, "number_of_highest_prices_for_discharging", 0) or 0,
+                (0 if getattr(self.config, "peak_shaving_only", False)
+                 else getattr(self.config, "number_of_highest_prices_for_discharging", 0) or 0),
                 block_minutes=getattr(self.config, "discharging_block_minutes", 60) or 60,
                 exclude_blocks=charge_blocks,
                 fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
