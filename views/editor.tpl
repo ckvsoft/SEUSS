@@ -43,13 +43,13 @@
                 # descriptions live in the README and the tooltips (i).
                 grid_keys = [
                     "grid_tariff_enabled",
+                    "peak_shaving_only",
                     "grid_demand_peak_limit_w",
                     "grid_demand_peak_target_w",
                     "grid_demand_peak_shaving",
-                    "grid_demand_peak_shaving_min_soc_percent",
                     "grid_demand_peak_soft_shaving",
+                    "grid_demand_peak_shaving_min_soc_percent",
                     "grid_demand_peak_soft_shaving_min_soc_percent",
-                    "peak_shaving_only",
                     "grid_work_price_ct",
                     "grid_zone_discount_percent",
                     "grid_zone_snap_enabled",
@@ -87,11 +87,11 @@
                     "grid_tariff_enabled": "Enabled",
                     "grid_demand_peak_limit_w": "Hard limit (W) - MUST tier",
                     "grid_demand_peak_target_w": "Soft limit (W) - bonus tier / charge cap",
-                    "grid_demand_peak_shaving": "Peak shaving (battery covers peaks)",
-                    "grid_demand_peak_shaving_min_soc_percent": "Peak shaving min SOC (%)",
-                    "grid_demand_peak_soft_shaving": "Soft bonus shaving (shave to soft limit)",
-                    "grid_demand_peak_soft_shaving_min_soc_percent": "Soft shaving min SOC (%)",
-                    "peak_shaving_only": "Peak shaving only (no expensive-hour discharge)",
+                    "grid_demand_peak_shaving": "Hard peak shaving (battery covers peaks over hard limit)",
+                    "grid_demand_peak_soft_shaving": "Soft peak shaving (battery covers peaks over soft limit)",
+                    "grid_demand_peak_shaving_min_soc_percent": "Hard shaving min SOC (%) - Venus minimum SOC wins if higher",
+                    "grid_demand_peak_soft_shaving_min_soc_percent": "Soft shaving min SOC (%) - Venus minimum SOC wins if higher",
+                    "peak_shaving_only": "Peak shaving ONLY - battery never discharges for prices",
                     "grid_work_price_ct": "Grid fee (ct/kWh)",
                     "grid_zone_discount_percent": "Zone discount (%)",
                     "grid_zone_snap_enabled": "SNAP window (summer 10-16)",
@@ -282,6 +282,7 @@
 
                 <fieldset>
                     <legend>Grid Tariff</legend>
+                    <p>15-minute demand limiter: hard limit = MUST tier (never exceed), soft limit = bonus tier. The two SOC (%) values are SEUSS-side floors only &mdash; the effective floor is the higher of the value shown and the ESS minimum SOC read live from Venus. Example: a Venus minimum SOC of 60% overrides both defaults shown here (30% / 50%); you do not need to set them.</p>
                     % for key in grid_keys:
                         % if key in config:
                             <%
