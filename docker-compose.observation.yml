@@ -46,6 +46,7 @@ services:
       TZ: ${TZ:-Europe/Vienna}
       SEUSS_API_URL: "http://seuss-observation:5000/api/battery"
       SEUSS_PRICES_URL: "http://seuss-observation:5000/api/prices"
+      SEUSS_WS_URL: "ws://seuss-observation:8765"
       JOURNAL_PATH: "/app/logs/decisions.jsonl"
       HEAT_PUMP_API_URL: ${HEAT_PUMP_API_URL:-}
     volumes:

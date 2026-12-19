@@ -20,14 +20,58 @@ Optional heat-pump feed: set HEAT_PUMP_API_URL to an HTTP endpoint
 returning JSON (power/state/temperatures -- whatever it offers);
 the raw object is embedded in every record as "heat_pump".
 """
+import asyncio
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
 
 MAX_JOURNAL_BYTES = 50 * 1024 * 1024
+
+# Latest live-status message from the SEUSS websocket (house load,
+# PV, grid and battery power). A heat pump without its own data
+# point still shows up here as step changes in total house load.
+_latest_ws = {}
+_latest_ws_lock = threading.Lock()
+
+
+def _store_ws_message(message):
+    try:
+        parsed = json.loads(message)
+    except (TypeError, ValueError):
+        return
+    if isinstance(parsed, dict):
+        with _latest_ws_lock:
+            _latest_ws.clear()
+            _latest_ws.update(parsed)
+
+
+def latest_ws_snapshot():
+    with _latest_ws_lock:
+        return dict(_latest_ws)
+
+
+async def _ws_listener(url):
+    import websockets
+    while True:
+        try:
+            async with websockets.connect(url) as ws:
+                async for message in ws:
+                    _store_ws_message(message)
+        except Exception as exc:
+            print(f"decision collector: websocket reconnect ({exc})",
+                  flush=True)
+            await asyncio.sleep(5)
+
+
+def start_ws_listener(url):
+    thread = threading.Thread(
+        target=lambda: asyncio.run(_ws_listener(url)), daemon=True)
+    thread.start()
+    return thread
 
 
 def fetch_json(url, timeout=10):
@@ -80,6 +124,9 @@ def main():
     prices_url = os.environ.get(
         "SEUSS_PRICES_URL", "http://127.0.0.1:5000/api/prices")
     heat_pump_url = os.environ.get("HEAT_PUMP_API_URL") or None
+    ws_url = os.environ.get("SEUSS_WS_URL") or None
+    if ws_url:
+        start_ws_listener(ws_url)
     journal_path = os.environ.get(
         "JOURNAL_PATH", "/app/logs/decisions.jsonl")
     poll_seconds = float(os.environ.get("POLL_SECONDS", "15"))
@@ -112,6 +159,7 @@ def main():
                 "type": "decision_cycle",
                 "collected_at": datetime.now(timezone.utc).isoformat(),
                 "heat_pump": heat_pump,
+                "live_ws": latest_ws_snapshot(),
             }
             record.update(payload)
             append_record(journal_path, record)
