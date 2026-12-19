@@ -144,6 +144,10 @@ class Conditions:
             self._resolve_charge_power_w()
         )
         self.economic_info = self._compute_economic_context()
+        # Last simulation-shadow comparison of this cycle (see
+        # _simulation_shadow_compare); None until the charging
+        # evaluation actually ran the economic abort.
+        self._simulation_shadow = None
 
         self._build_charging_conditions()
         self._build_discharging_conditions()
@@ -1443,9 +1447,26 @@ class Conditions:
         info["round_trip_efficiency"] = self.round_trip_efficiency
         info["charge_power_w"] = round(self.charge_power_w, 1)
         info["charge_power_source"] = self.charge_power_source
+        shadow = getattr(self, "_simulation_shadow", None)
+        if shadow is not None:
+            info["simulation_shadow"] = shadow
         return info
 
     def get_economic_projection(self):
+        """
+        Cached wrapper: one Conditions instance serves exactly one
+        evaluation cycle, and the chart state publish asks for the
+        projection right after the charging evaluation (which may
+        already have computed it for the simulation shadow). The
+        chronological simulation runs at most once per instance.
+        """
+        if "_economic_projection_cache" in self.__dict__:
+            return self.__dict__["_economic_projection_cache"]
+        result = self._compute_economic_projection()
+        self.__dict__["_economic_projection_cache"] = result
+        return result
+
+    def _compute_economic_projection(self):
         """
         Per-quarter buy/skip verdicts for the FUTURE charge windows,
         for the web chart/API (green/olive). NOT the live marginal:
@@ -1708,6 +1729,94 @@ class Conditions:
             return projection if projection else None
         except Exception:
             return None
+
+    def _simulation_shadow_compare(self, live_economic_abort):
+        """
+        Simulation shadow (observation only, never controls): compare
+        the live marginal verdict for the CURRENT quarter against the
+        chronological projection's buy/skip verdict for the same
+        quarter. buy=True in the projection corresponds to
+        live_economic_abort=False. Comparable only inside a
+        charge-covered quarter (the projection carries verdicts only
+        there). The full comparison rides along in
+        economic_info["simulation_shadow"]; disagreements are logged
+        at INFO so a week of shadow mode can be grepped from the
+        device log. Any failure leaves control untouched.
+        """
+        shadow = {
+            "comparable": False,
+            "live_buy": None,
+            "sim_buy": None,
+            "agree": None,
+            "quarter": None,
+        }
+        try:
+            if getattr(self, "charging_strategy", None) != "economic":
+                self._simulation_shadow = shadow
+                return shadow
+            projection = self.get_economic_projection()
+            if not projection:
+                self._simulation_shadow = shadow
+                return shadow
+            from datetime import datetime, timezone
+            now_utc = datetime.now(timezone.utc)
+            current = None
+            for it in self.items.get_current_list():
+                qs = it.get_start_datetime()
+                qe = it.get_end_datetime()
+                if qs is None or qe is None:
+                    continue
+                if qs.tzinfo is None:
+                    qs = qs.replace(tzinfo=timezone.utc)
+                if qe.tzinfo is None:
+                    qe = qe.replace(tzinfo=timezone.utc)
+                if qs <= now_utc < qe:
+                    current = it
+                    break
+            if current is None or not self._item_charge_covered(current):
+                self._simulation_shadow = shadow
+                return shadow
+            from core.timeutilities import TimeUtilities
+            local = TimeUtilities.convert_utc_to_local(
+                current.get_start_datetime(), False)
+            if local is None:
+                self._simulation_shadow = shadow
+                return shadow
+            day_iso = local.date().isoformat()
+            key = "%d:%d" % (local.hour, local.minute // 15)
+            sim_buy = projection.get(day_iso, {}).get(key)
+            if sim_buy is None:
+                self._simulation_shadow = shadow
+                return shadow
+            live_buy = not bool(live_economic_abort)
+            shadow.update({
+                "comparable": True,
+                "live_buy": live_buy,
+                "sim_buy": bool(sim_buy),
+                "agree": live_buy == bool(sim_buy),
+                "quarter": f"{day_iso} {key}",
+            })
+            self._simulation_shadow = shadow
+            if shadow["agree"]:
+                self.logger.log.debug(
+                    f"Simulation shadow: agree on quarter "
+                    f"{shadow['quarter']} (buy={live_buy})."
+                )
+            else:
+                self.logger.log.info(
+                    f"Simulation shadow DISAGREE on quarter "
+                    f"{shadow['quarter']}: live economic buy="
+                    f"{live_buy} vs simulation buy={bool(sim_buy)} "
+                    f"(control unchanged, shadow observation only)."
+                )
+            return shadow
+        except Exception as e:
+            self.logger.log.debug(
+                f"Simulation shadow comparison failed: {e}. "
+                "Control unchanged."
+            )
+            self._simulation_shadow = shadow
+            return shadow
 
     def _window_avg_price_milli(self, win_start, win_end):
         """
@@ -3445,10 +3554,19 @@ class Conditions:
             )
             return
 
+        # Simulation shadow bookkeeping: remember the LIVE economic
+        # verdict of this cycle (if the loop reaches it) so the
+        # projection can be compared against it afterwards. Pure
+        # observation -- see _simulation_shadow_compare.
+        economic_abort_verdict = None
         for key, func in self.abort_conditions_by_operation_mode.get(
                 operation_mode + "_abort", {}).items():
             try:
-                if func():
+                _result = func()
+                if operation_mode == "charging" and key.startswith(
+                        "Abort charge - above economic threshold"):
+                    economic_abort_verdict = bool(_result)
+                if _result:
                     condition_result.execute = False
                     condition_result.condition = key
                     if operation_mode == "charging":
@@ -3480,6 +3598,14 @@ class Conditions:
                 self.logger.log.error(
                     f"Error evaluating abort condition {key}: {e}"
                 )
+
+        # Simulation shadow: observation only, after the decision is
+        # final. Never touches condition_result.
+        if operation_mode == "charging" \
+                and economic_abort_verdict is not None \
+                and getattr(getattr(self, "config", None),
+                            "economic_simulation_shadow", False):
+            self._simulation_shadow_compare(economic_abort_verdict)
 
     # ------------------------------------------------------------------
     # Surplus / discharge math

@@ -76,6 +76,14 @@ class Config(Singleton):
         # against the displaced price. Victron's SystemEfficiency default
         # is 0.90.
         "round_trip_efficiency": 0.90,
+        # Simulation shadow comparison (economic strategy): when ON,
+        # each charging evaluation also reads the chronological
+        # projection's verdict for the CURRENT quarter and logs a
+        # line whenever it disagrees with the live marginal rule.
+        # Pure observation -- the projection never controls anything
+        # while this is enabled; it gathers the evidence needed
+        # before the live decision may switch to the simulation.
+        "economic_simulation_shadow": False,
         # ------------------------------------------------------------------
         # Charging skips -- cap-strategy helper group. In the economic
         # strategy several of these are subsumed by the marginal-price
@@ -483,6 +491,7 @@ class Config(Singleton):
             self.economic_price_ceiling = 60
             self.control_backend = "auto"
             self.round_trip_efficiency = 0.90
+            self.economic_simulation_shadow = False
             # Days of per-day history to retain (energy_costs_by_day,
             # consumption_wh_by_day, etc.). 400 covers a full year-over-
             # year comparison plus a month buffer. Set to 0 to disable
@@ -588,6 +597,7 @@ class Config(Singleton):
             ("peak_shaving_only", False),
             ("delay_grid_charging_below_active_soc_limit", False),
             ("discharge_fallthrough_on_charge_veto", False),
+            ("economic_simulation_shadow", False),
             ("grid_tariff_enabled", False),
             ("grid_demand_peak_shaving", False),
             ("grid_demand_peak_soft_shaving", False),
