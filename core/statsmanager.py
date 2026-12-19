@@ -257,7 +257,7 @@ class StatsManager(Singleton):
         # List of keys to keep
         cls.remove_data("powerconsumption","date_daily_wh_average", save_data=False)
         cls.remove_data("powerconsumption","daily_wh_average", save_data=False)
-        keep_groups = {"energy", "powerconsumption", "gridmeters", "pvinverters", "market", "solar", "ess_unit"}
+        keep_groups = {"energy", "powerconsumption", "gridmeters", "pvinverters", "market", "solar", "ess_unit", "griddemand"}
         # Filter the dictionary
         filtered_data = {key: value for key, value in cls.data.items() if key in keep_groups}
         cls.data = filtered_data
