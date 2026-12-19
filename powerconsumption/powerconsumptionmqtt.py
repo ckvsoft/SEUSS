@@ -99,7 +99,16 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
 
         if topic in self.data_topics.values():
             topic_key = next((k for k, v in self.data_topics.items() if v == topic), None)
-            self.handler.update_values(topic_key, payload)
+            try:
+                self.handler.update_values(topic_key, payload)
+            except Exception as e:
+                # One bad payload must never kill the paho loop
+                # thread (that froze all live power + grid-demand
+                # data at zero). Log and drop this message.
+                self.logger.log.error(
+                    f"Power update_values failed for {topic}: {e}",
+                    exc_info=True)
+                return
 
             if self.handler.all_required_data_complete() and self.handler.check_for_data():
                 self.current_power = self.handler.get_power("AC_POWER")
