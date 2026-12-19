@@ -70,8 +70,24 @@ class GridDemandTracker:
 
     def _load(self):
         try:
-            self.month_key = self.statsmanager.get_data(
+            raw_key = self.statsmanager.get_data(
                 self.GROUP, "month_key")
+            if isinstance(raw_key, (int, float)) and not isinstance(
+                    raw_key, bool):
+                # Numeric YYYYMM form written by _save (the real
+                # StatsManager.set_status_data silently drops string
+                # values, so a "2026-12" month_key never persisted
+                # and every load looked like a new month -> peak 0).
+                raw_key = f"{int(raw_key) // 100:04d}-{int(raw_key) % 100:02d}"
+            if not isinstance(raw_key, str) or len(raw_key) != 7:
+                # Legacy status files have no month_key at all; the
+                # date_month_peak_w stamp set_status_data writes next
+                # to every peak carries the month instead.
+                stamp = self.statsmanager.get_data(
+                    self.GROUP, "date_month_peak_w")
+                raw_key = stamp[:7] if isinstance(stamp, str) and \
+                    len(stamp) >= 7 else None
+            self.month_key = raw_key
             raw = self.statsmanager.get_data(self.GROUP, "month_peak_w")
             self.month_peak_w = float(raw or 0.0)
         except (TypeError, ValueError):
@@ -88,8 +104,12 @@ class GridDemandTracker:
 
     def _save(self, force=False):
         try:
+            # Numeric YYYYMM: StatsManager.set_status_data drops
+            # string values, so the string form never reached disk.
+            month_key_numeric = float(
+                self.month_key.replace("-", "")) if self.month_key else 0.0
             self.statsmanager.set_status_data(
-                self.GROUP, "month_key", self.month_key, save_data=False)
+                self.GROUP, "month_key", month_key_numeric, save_data=False)
             self.statsmanager.set_status_data(
                 self.GROUP, "month_peak_w", self.month_peak_w,
                 save_data=False)
