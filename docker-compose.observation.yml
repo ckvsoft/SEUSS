@@ -19,11 +19,7 @@ services:
     ports:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
     volumes:
-      # Read-only on purpose: nobody can flip only_observation off
-      # through the web editor of a container that talks to a live
-      # (possibly foreign) system. Config changes happen on the host
-      # file + container restart.
-      - ./docker-test/config.json:/app/config.json:ro
+      - ./docker-test/config.json:/app/config.json
       - ./docker-test/logs:/app/logs
       # NOTE: status.json deliberately NOT bind-mounted as a single
       # file -- StatsManager persists it by atomic rename, which
