@@ -914,6 +914,8 @@ class Conditions:
             "charge_energy_wh": 0.0,
             "preload_deficit_wh": 0.0,
             "serving_chain_price": None,
+            "consumption_profile": "none",
+            "profile_days": 0,
             "basis": "inactive" if self.charging_strategy != "economic" else "unknown",
         }
         if self.charging_strategy != "economic":
@@ -938,8 +940,10 @@ class Conditions:
             items.sort(key=lambda it: it.get_start_datetime())
 
             # Expected consumption: historical hourly average from the
-            # StatsManager (uniformly distributed over the phase). Read
-            # BEFORE the stack build -- the stack carries Wh, not hours.
+            # StatsManager as the flat fallback; the median hour-of-day
+            # profile (below) weighs the phase when history exists.
+            # Read BEFORE the stack build -- the stack carries Wh, not
+            # hours.
             hourly_avg_w = 0.0
             stats_ok = False
             avg_list = self.statsmanager.get_data(
@@ -953,6 +957,25 @@ class Conditions:
             if hourly_avg_w > 0.0:
                 stats_ok = True
 
+            # Forecast profile (median hourly shape of the last
+            # PROFILE_DAYS complete days): the stack weighs each phase
+            # by WHEN its load actually happens instead of spreading
+            # one flat W value over every hour. The flat average stays
+            # the fallback while no usable history exists. The
+            # worst-day reference remains the safety/reserve profile
+            # in the bridge and required-capacity checks.
+            forecast_profile, forecast_days = \
+                self._forecast_consumption_profile()
+            if forecast_profile is not None:
+                stats_ok = True
+
+            def _consumption_wh_between(q_start, q_end):
+                if forecast_profile is not None:
+                    return self._profile_wh_between(
+                        forecast_profile, q_start, q_end)
+                return hourly_avg_w * (
+                    q_end - q_start).total_seconds() / 3600.0
+
             # Charge quarters are grid-served while charging and carry
             # no displaced-consumption value. The phase therefore spans
             # the NON-charge quarters from the end of the CURRENT charge
@@ -964,11 +987,13 @@ class Conditions:
             # evening runs on grid.
             #
             # Stack contract: (price, consumption_Wh) -- duration_h is
-            # converted via the hourly average HERE. (Passing raw hours
-            # made the marginal compare hours against Wh-supply and
-            # collapse to 0 on every cycle.)
+            # converted to Wh HERE (profile between the quarter bounds,
+            # flat average as fallback). (Passing raw hours made the
+            # marginal compare hours against Wh-supply and collapse to
+            # 0 on every cycle.)
             stack = []
             phase_hours = 0.0
+            phase_wh = 0.0
             i = 0
             n = len(items)
             # Start at the first non-expired item. Expired quarters
@@ -1009,8 +1034,10 @@ class Conditions:
                         i += 1
                         continue
                     duration_h = (q_end - q_start).total_seconds() / 3600.0
-                    stack.append((price, hourly_avg_w * duration_h))
+                    quarter_wh = _consumption_wh_between(q_start, q_end)
+                    stack.append((price, quarter_wh))
                     phase_hours += duration_h
+                    phase_wh += quarter_wh
                 i += 1
             info["phase_quarters"] = len(stack)
 
@@ -1089,7 +1116,11 @@ class Conditions:
                 "usable_soc_wh": usable_wh,
                 "charge_energy_wh": charge_energy_wh,
                 "supply_wh": supply_wh,
-                "phase_consumption_wh": hourly_avg_w * phase_hours,
+                "phase_consumption_wh": phase_wh,
+                "consumption_profile": (
+                    "hourly-median" if forecast_profile is not None
+                    else "flat-average"),
+                "profile_days": forecast_days,
                 "charge_power_w": self.charge_power_w,
                 "charge_power_source": self.charge_power_source,
             })
@@ -1211,16 +1242,16 @@ class Conditions:
                         except (TypeError, ValueError):
                             k += 1
                             continue
-                        duration_h = (qe - qs).total_seconds() / 3600.0
-                        far_stack.append((price, hourly_avg_w * duration_h))
+                        far_stack.append(
+                            (price, _consumption_wh_between(qs, qe)))
                     k += 1
                 deficit_wh = 0.0
                 if serving_prices and far_stack:
                     # Pack state when the serving chain starts: the
-                    # current phase drains the battery (uniform hourly
-                    # average, same simplification as the stack above).
-                    soc_at_chain = max(
-                        0.0, usable_wh - hourly_avg_w * phase_hours)
+                    # current phase drains the battery by exactly the
+                    # stack Wh already weighed per quarter above
+                    # (profile shape or flat average).
+                    soc_at_chain = max(0.0, usable_wh - phase_wh)
                     deficit_wh = (
                         sum(wh for _, wh in far_stack) - soc_at_chain)
                     if deficit_wh > 0.0:
@@ -3684,6 +3715,80 @@ class Conditions:
             f"Consumption reference day {day_iso}: {total:.0f} Wh "
             f"(worst of the last {self.REFERENCE_DAYS} days)")
         return profile, day_iso
+
+    PROFILE_DAYS = 14       # look-back window for the forecast profile
+    PROFILE_MIN_DAYS = 3    # complete days before a profile is trusted
+
+    @staticmethod
+    def average_consumption_profile(by_day, days=PROFILE_DAYS, today=None):
+        """
+        Median hourly shape (Wh per local hour) over the last `days`
+        COMPLETE days in hourly_wh_by_day: (profile, n_days), or
+        (None, n_days) when fewer than PROFILE_MIN_DAYS usable days
+        exist (callers then fall back to the flat hourly average).
+
+        Median, not mean: one guest-heavy or holiday day must not
+        inflate every future evening. Today is excluded -- its array
+        still holds zeros for the hours that have not happened yet.
+        This is the FORECAST profile; reserve/safety checks keep using
+        the worst-day reference above.
+        """
+        if not isinstance(by_day, dict):
+            return None, 0
+        from datetime import date as _date, timedelta as _td
+        if today is None:
+            today = _date.today()
+        oldest = (today - _td(days=days)).isoformat()
+        today_iso = today.isoformat()
+        profiles = []
+        for day_iso, values in by_day.items():
+            day_iso = str(day_iso)
+            if day_iso < oldest or day_iso >= today_iso:
+                continue
+            if not isinstance(values, (list, tuple)) or len(values) != 24:
+                continue
+            try:
+                profile = [float(v or 0.0) for v in values]
+            except (TypeError, ValueError):
+                continue
+            if any(v < 0.0 for v in profile) or sum(profile) <= 0.0:
+                continue
+            profiles.append(profile)
+        if len(profiles) < Conditions.PROFILE_MIN_DAYS:
+            return None, len(profiles)
+        median_profile = []
+        for hour in range(24):
+            column = sorted(p[hour] for p in profiles)
+            mid = len(column) // 2
+            if len(column) % 2:
+                median_profile.append(column[mid])
+            else:
+                median_profile.append(
+                    (column[mid - 1] + column[mid]) / 2.0)
+        return median_profile, len(profiles)
+
+    def _forecast_consumption_profile(self):
+        """
+        Median profile of the recent complete days: (profile, n_days),
+        or (None, n_days) -- callers fall back to the flat average.
+        """
+        try:
+            profile, n_days = self.average_consumption_profile(
+                self.statsmanager.get_data(
+                    "powerconsumption", "hourly_wh_by_day"))
+        except Exception as e:
+            self.logger.log.debug(
+                f"Forecast consumption profile unavailable: {e}")
+            return None, 0
+        if profile is None:
+            self.logger.log.debug(
+                f"Forecast consumption profile: only {n_days} usable "
+                f"day(s) (< {self.PROFILE_MIN_DAYS}), flat average.")
+            return None, n_days
+        self.logger.log.debug(
+            f"Forecast consumption profile: median of {n_days} days "
+            f"({sum(profile):.0f} Wh/day shape).")
+        return profile, n_days
 
     def get_consumption_reference(self):
         """{"day": iso, "wh": total, "hourly": [24]} or None (API/stats)."""
