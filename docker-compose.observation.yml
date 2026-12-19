@@ -20,5 +20,10 @@ services:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
     volumes:
       - ./docker-test/config.json:/app/config.json
-      - ./docker-test/status.json:/app/status.json
       - ./docker-test/logs:/app/logs
+      # NOTE: status.json deliberately NOT bind-mounted as a single
+      # file -- StatsManager persists it by atomic rename, which
+      # fails with EBUSY on a bind-mounted file. The container's own
+      # /app/status.json persists across container restarts; only a
+      # recreate (compose up --force-recreate / rebuild) resets the
+      # accumulated statistics.
