@@ -48,6 +48,13 @@ class Victron(ESSUnit):
         self.user = kwargs.get("user", "")
         self.password = kwargs.get("password", "")
         self.max_discharge_power = kwargs.get("max_discharge_power", -1)
+        # Observation runs (e.g. SEUSS in Docker against a foreign
+        # live system) must be unable to write ANY register: every
+        # setter, the keeper bridge and the low-level publish
+        # helpers check this flag. Tracked here AND refreshed from
+        # the live config in handle_config_update, so an editor
+        # toggle takes effect without a restart.
+        self.only_observation = bool(kwargs.get("only_observation", False))
         self.mqtt_port = 1883
         self.subsribers = Subscribers()
         self.inverters = PvInverterResults()
@@ -113,9 +120,19 @@ class Victron(ESSUnit):
         except Exception as e:
             self.logger.log.warning(f"Control backend re-resolve failed: {e}")
 
-        if not enabled_value or only_observation_value:
+        self.only_observation = bool(only_observation_value)
+        if only_observation_value:
+            # Observation must NEVER write -- on classic firmware the
+            # old reset path (set_charge('off') + set_discharge('on'))
+            # published scheduler/discharge registers. Hands-off via
+            # peek only: no keeper is created, nothing is published,
+            # the foreign system's settings stay exactly as they are.
             self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
-            self.logger.log.info(f"ESS Unit {self._name} has been disabled or in observation mode.")
+            self.logger.log.info(f"ESS Unit {self._name} is in observation mode: no writes.")
+            self.set_hands_off()
+        elif not enabled_value:
+            self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
+            self.logger.log.info(f"ESS Unit {self._name} has been disabled.")
             self.logger.log.info(f"Charging mode is deactivated.")
             self.logger.log.info(f"Discharge mode is activated.")
             if self.hub4_available():
@@ -243,6 +260,8 @@ class Victron(ESSUnit):
         return soc
 
     def set_active_soc_limit(self, value):
+        if self._observation_blocked("set active SOC limit"):
+            return
         try:
             current_value = self._process_result(self.subsribers.get('Control', 'ActiveSocLimit'))
             if value == current_value: return
@@ -256,6 +275,21 @@ class Victron(ESSUnit):
     # settings (MaxDischargePower, scheduler Day/Duration/Soc) and
     # the ForceCharge override are no control channels.
     # ------------------------------------------------------------------
+
+    def _observation_blocked(self, action):
+        """
+        True (and logged) when this unit runs in observation mode.
+        Every write path -- setters, keeper bridge, low-level
+        publish -- funnels through this check, so an observation run
+        against a live system cannot publish a single register,
+        regardless of firmware path or UI actions.
+        """
+        if getattr(self, "only_observation", False):
+            self.logger.log.warning(
+                f"{self._name}: observation mode -- blocked {action} "
+                f"(no writes to the device).")
+            return True
+        return False
 
     def _keeper(self):
         """Process singleton (essunit objects are rebuilt per cycle)."""
@@ -286,6 +320,8 @@ class Victron(ESSUnit):
         setpoint path only: the classic register backend has no such
         channel. Returns True when the command reached the keeper.
         """
+        if self._observation_blocked("manual feed-in"):
+            return False
         if self.hub4_available():
             self._keeper().set_manual_feedin(watts)
             return True
@@ -336,6 +372,8 @@ class Victron(ESSUnit):
         grid import setpoint, so the demand cap cannot be enforced there.
         Returns True when the values reached the keeper.
         """
+        if self._observation_blocked("demand control"):
+            return False
         if self.hub4_available():
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w)
@@ -355,6 +393,8 @@ class Victron(ESSUnit):
         return (0.0, 0.0, False, 0.0)
 
     def set_discharge(self, status):
+        if self._observation_blocked("set discharge"):
+            return
         try:
             status_enum = ESSStatus(status.lower())
             if self.hub4_available():
@@ -375,6 +415,8 @@ class Victron(ESSUnit):
             self.logger.log.error(f"Error: {e}")
 
     def set_charge(self, status):
+        if self._observation_blocked("set charge"):
+            return
         try:
             status_enum = ESSStatus(status.lower())
             if status_enum == ESSStatus.ON:
@@ -459,6 +501,8 @@ class Victron(ESSUnit):
         must be written at once.
         """
         if not topic_values:
+            return
+        if self._observation_blocked("publish batch"):
             return
         with MqttClient(self.mqtt_config) as mqtt:
             for topic, value in topic_values:
@@ -559,6 +603,8 @@ class Victron(ESSUnit):
             self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Soc", 100)
 
     def _publish(self, topic, value, retain=False):
+        if self._observation_blocked("publish"):
+            return
         name = topic.split("/")[-1]
         data = {"value": value}
         with MqttClient(self.mqtt_config) as mqtt:
