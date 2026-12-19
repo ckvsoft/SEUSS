@@ -1,0 +1,14 @@
+.git
+venv
+test
+__pycache__
+*.pyc
+.idea
+_logs
+*.log
+# Live instance data must never enter the image (secrets, tokens,
+# the friend-system config): config/status/log are mounted in.
+config.json
+status.json
+docker-test
+AGENTS.md

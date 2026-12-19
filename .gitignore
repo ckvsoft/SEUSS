@@ -20,3 +20,5 @@ config.json
 .idea/
 test/
 /status.json
+# Local Docker observation-test instance data (live Victron config)
+docker-test/
