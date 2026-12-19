@@ -16,6 +16,11 @@ services:
     environment:
       TZ: ${TZ:-Europe/Vienna}
       SEUSS_OBSERVATION_ONLY: "1"
+      # Persistent stats across container recreates (grid-demand
+      # month peak, consumption history). A directory volume +
+      # env path, because the atomic-rename save cannot target a
+      # single-file bind mount.
+      SEUSS_STATUS_PATH: "/seuss-state/status.json"
     ports:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
       # Live-update websocket: the UI falls back to a direct
@@ -25,6 +30,7 @@ services:
     volumes:
       - ./docker-test/config.json:/app/config.json
       - ./docker-test/logs:/app/logs
+      - ./docker-test/state:/seuss-state
     logging:
       driver: json-file
       options:
@@ -62,9 +68,3 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-      # NOTE: status.json deliberately NOT bind-mounted as a single
-      # file -- StatsManager persists it by atomic rename, which
-      # fails with EBUSY on a bind-mounted file. The container's own
-      # /app/status.json persists across container restarts; only a
-      # recreate (compose up --force-recreate / rebuild) resets the
-      # accumulated statistics.
