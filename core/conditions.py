@@ -916,6 +916,7 @@ class Conditions:
             "serving_chain_price": None,
             "consumption_profile": "none",
             "profile_days": 0,
+            "pv_credit_wh": 0.0,
             "basis": "inactive" if self.charging_strategy != "economic" else "unknown",
         }
         if self.charging_strategy != "economic":
@@ -976,6 +977,23 @@ class Conditions:
                 return hourly_avg_w * (
                     q_end - q_start).total_seconds() / 3600.0
 
+            # PV credit (conservative): forecasted PV inside a
+            # NON-charge phase only reduces that quarter's drain,
+            # floored at 0. Surplus PV never raises the simulated
+            # pack here -- in reality it would charge it, but
+            # crediting that needs headroom/power modelling the
+            # stack deliberately skips. Applied credit is reported
+            # in info["pv_credit_wh"] so device logs show the effect.
+            pv_credit_wh = 0.0
+
+            def _net_wh_between(q_start, q_end):
+                nonlocal pv_credit_wh
+                load_wh = _consumption_wh_between(q_start, q_end)
+                pv_wh = self._pv_forecast_wh_between(q_start, q_end)
+                credit = min(load_wh, max(0.0, pv_wh))
+                pv_credit_wh += credit
+                return load_wh - credit
+
             # Charge quarters are grid-served while charging and carry
             # no displaced-consumption value. The phase therefore spans
             # the NON-charge quarters from the end of the CURRENT charge
@@ -1034,7 +1052,7 @@ class Conditions:
                         i += 1
                         continue
                     duration_h = (q_end - q_start).total_seconds() / 3600.0
-                    quarter_wh = _consumption_wh_between(q_start, q_end)
+                    quarter_wh = _net_wh_between(q_start, q_end)
                     stack.append((price, quarter_wh))
                     phase_hours += duration_h
                     phase_wh += quarter_wh
@@ -1121,6 +1139,7 @@ class Conditions:
                     "hourly-median" if forecast_profile is not None
                     else "flat-average"),
                 "profile_days": forecast_days,
+                "pv_credit_wh": pv_credit_wh,
                 "charge_power_w": self.charge_power_w,
                 "charge_power_source": self.charge_power_source,
             })
@@ -1243,7 +1262,7 @@ class Conditions:
                             k += 1
                             continue
                         far_stack.append(
-                            (price, _consumption_wh_between(qs, qe)))
+                            (price, _net_wh_between(qs, qe)))
                     k += 1
                 deficit_wh = 0.0
                 if serving_prices and far_stack:
@@ -1321,6 +1340,9 @@ class Conditions:
                                 info["basis"] = "preload"
                                 info["serving_chain_price"] = cut_price
 
+            # Far-stack PV credits accumulate in the preload block
+            # above, after the info.update copy -- refresh the total.
+            info["pv_credit_wh"] = pv_credit_wh
             info["marginal_price"] = marginal
             if marginal is not None and marginal > 0:
                 # Highest quarter price still worth charging:
@@ -1435,8 +1457,9 @@ class Conditions:
         expensive phases.
 
         Chronological simulation with the same math as the live
-        branches: the pack starts at the current SOC, drains at the
-        hourly average through non-charge (and vetoed charge)
+        branches: the pack starts at the current SOC, drains by the
+        reference consumption profile (flat average fallback) net of
+        forecasted PV through non-charge (and vetoed charge)
         quarters and refills by charge power * RTE per bought
         quarter. Each chain first faces the BRIDGE CHECK (mirror of
         the live precondition): a chain the pack cannot bridge until
@@ -1478,10 +1501,19 @@ class Conditions:
             profile, _ref_day = self._reference_consumption_profile()
 
             def _wh_between(start_dt, end_dt):
+                # Net drain: forecasted PV inside the window offsets
+                # load, floored at 0 (same conservative credit as the
+                # live stack -- surplus PV never raises the simulated
+                # pack). Bought charge quarters refill separately
+                # below, so PV there is not double-counted.
                 if profile is not None:
-                    return self._profile_wh_between(profile, start_dt, end_dt)
-                return hourly_avg_w * (
-                    end_dt - start_dt).total_seconds() / 3600.0
+                    load_wh = self._profile_wh_between(
+                        profile, start_dt, end_dt)
+                else:
+                    load_wh = hourly_avg_w * (
+                        end_dt - start_dt).total_seconds() / 3600.0
+                pv_wh = self._pv_forecast_wh_between(start_dt, end_dt)
+                return max(0.0, load_wh - max(0.0, pv_wh))
             current_soc_wh = float(
                 self.essunit.get_battery_current_wh() or 0)
             min_wh = float(self.essunit.get_battery_min_wh() or 0)
