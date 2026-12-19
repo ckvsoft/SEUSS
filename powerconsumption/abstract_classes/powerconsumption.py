@@ -62,16 +62,18 @@ class PowerDataHandler:
     def update_values(self, topic, payload):
         """Receives MQTT data and updates values."""
         value = payload.get("value")
-        if value is None:
-            # Venus publishes {"value": null} for topics that are not
-            # (yet) populated -- e.g. NumberOfPhases right after
-            # connect. Converting that with int() raised TypeError
-            # straight through the paho callback and killed the MQTT
-            # loop thread: live power froze at zero and the grid
-            # demand tracker never saw another sample. A null is
-            # simply "no data yet": skip it.
-            return
-        self.checked_data[topic] = True
+        if value is not None:
+            self.checked_data[topic] = True
+
+        # Venus publishes {"value": null} for topics that are not
+        # (yet) populated -- e.g. NumberOfPhases right after connect.
+        # Converting that with int() raised TypeError straight
+        # through the paho callback and killed the MQTT loop thread:
+        # live power froze at zero and the grid demand tracker never
+        # saw another sample. The phase conversions below are
+        # guarded; nulls elsewhere keep their existing meaning
+        # (PV phase topics count as 0 W so the PV aggregate can
+        # still complete on systems without an AC PV inverter).
 
         if topic == "number_of_phases":
             try:
