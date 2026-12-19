@@ -1,0 +1,24 @@
+# SEUSS observation-only test container.
+#
+#   docker compose -f docker-compose.observation.yml up -d --build
+#
+# The mounted docker-test/config.json (gitignored, local only) must
+# contain the target Victron with only_observation: true -- the
+# entrypoint guard refuses to start otherwise. The web UI binds to
+# SEUSS_BIND_IP (default loopback only); set it to the host's LAN IP
+# in a local .env file to reach it from the LAN.
+services:
+  seuss-observation:
+    build: .
+    image: seuss-observation:local
+    container_name: seuss-observation
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Vienna}
+      SEUSS_OBSERVATION_ONLY: "1"
+    ports:
+      - "${SEUSS_BIND_IP:-127.0.0.1}:5000:5000"
+    volumes:
+      - ./docker-test/config.json:/app/config.json
+      - ./docker-test/status.json:/app/status.json
+      - ./docker-test/logs:/app/logs
