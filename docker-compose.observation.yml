@@ -49,6 +49,10 @@ services:
       SEUSS_WS_URL: "ws://seuss-observation:8765"
       JOURNAL_PATH: "/app/logs/decisions.jsonl"
       HEAT_PUMP_API_URL: ${HEAT_PUMP_API_URL:-}
+      # Vaillant heat pump via ebusd -> local MQTT broker (read-only
+      # subscription; values land in every journal record).
+      EBUSD_MQTT_HOST: ${EBUSD_MQTT_HOST:-10.1.1.254}
+      EBUSD_MQTT_PORT: ${EBUSD_MQTT_PORT:-11883}
     volumes:
       - ./docker-test/logs:/app/logs
     depends_on:

@@ -74,6 +74,120 @@ def start_ws_listener(url):
     return thread
 
 
+# --- ebusd heat-pump feed -------------------------------------------------
+# A Vaillant heat pump has no open API, but ebusd publishes its bus
+# values to MQTT (bridged to the local broker in the test setup).
+# The collector subscribes read-only and embeds the latest values of
+# the interesting topics into every journal record as heat_pump.
+EBUSD_TOPICS = {
+    "ebusd/hmu/CurrentConsumedPower",
+    "ebusd/hmu/LiveMonitorCurrentYieldPower",
+    "ebusd/hmu/State",
+    "ebusd/hmu/FlowTemp",
+    "ebusd/hmu/TargetFlowTemp",
+    "ebusd/hmu/SourceTempOutput",
+    "ebusd/hmu/SourcePressure",
+    "ebusd/hmu/CompressorStarts",
+    "ebusd/hmu/HoursHc",
+    "ebusd/hmu/EnergyIntegral",
+    "ebusd/hmu/SetMode",
+    "ebusd/hmu/Currenterror",
+    "ebusd/700/SystemFlowTemp",
+    "ebusd/700/Hc1FlowTemp",
+    "ebusd/700/Hc1PumpStatus",
+    "ebusd/700/Hc2FlowTemp",
+    "ebusd/700/Hc2PumpStatus",
+    "ebusd/700/HwcStorageTemp",
+    "ebusd/700/WaterPressure",
+    "ebusd/700/Z1RoomTemp",
+    "ebusd/700/Z2RoomTemp",
+    "ebusd/700/Z1OpMode",
+    "ebusd/700/Z2OpMode",
+    "ebusd/Broadcast/Outsidetemp",
+    "ebusd/omu/Defroster",
+    "ebusd/omu/DeicingActive",
+    "ebusd/omu/ODUSourceInput",
+}
+
+_latest_ebusd = {}
+_latest_ebusd_lock = threading.Lock()
+
+
+def _coerce_payload(raw):
+    try:
+        text = raw.decode("utf-8").strip()
+    except Exception:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _store_ebusd(topic, raw):
+    if topic not in EBUSD_TOPICS:
+        return
+    value = _coerce_payload(raw)
+    if value is None:
+        return
+    with _latest_ebusd_lock:
+        _latest_ebusd[topic] = value
+
+
+def latest_ebusd_snapshot():
+    with _latest_ebusd_lock:
+        return dict(_latest_ebusd)
+
+
+def _ebusd_listener(host, port):
+    import paho.mqtt.client as mqtt
+
+    def on_connect(client, userdata, flags, reason_code, properties=None):
+        client.subscribe("ebusd/#")
+
+    def on_message(client, userdata, message):
+        _store_ebusd(message.topic, message.payload)
+
+    client = mqtt.Client(
+        client_id="seuss-decision-collector-ebusd",
+        protocol=mqtt.MQTTv5,
+        callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    client.on_connect = on_connect
+    client.on_message = on_message
+    while True:
+        try:
+            client.connect(host, port, keepalive=60)
+            client.loop_forever()
+        except Exception as exc:
+            print(f"decision collector: ebusd reconnect ({exc})",
+                  flush=True)
+            time.sleep(5)
+
+
+def start_ebusd_listener(host, port):
+    thread = threading.Thread(
+        target=lambda: _ebusd_listener(host, port), daemon=True)
+    thread.start()
+    return thread
+
+
+def build_heat_pump(http_value):
+    """Merge the optional HTTP feed and the ebusd snapshot."""
+    ebusd = latest_ebusd_snapshot()
+    if http_value is None and not ebusd:
+        return None
+    merged = {}
+    if http_value is not None:
+        merged["http"] = http_value
+    if ebusd:
+        merged["ebusd"] = ebusd
+    return merged
+
+
 def fetch_json(url, timeout=10):
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -127,6 +241,10 @@ def main():
     ws_url = os.environ.get("SEUSS_WS_URL") or None
     if ws_url:
         start_ws_listener(ws_url)
+    ebusd_host = os.environ.get("EBUSD_MQTT_HOST") or None
+    if ebusd_host:
+        start_ebusd_listener(
+            ebusd_host, int(os.environ.get("EBUSD_MQTT_PORT", "11883")))
     journal_path = os.environ.get(
         "JOURNAL_PATH", "/app/logs/decisions.jsonl")
     poll_seconds = float(os.environ.get("POLL_SECONDS", "15"))
@@ -158,7 +276,7 @@ def main():
             record = {
                 "type": "decision_cycle",
                 "collected_at": datetime.now(timezone.utc).isoformat(),
-                "heat_pump": heat_pump,
+                "heat_pump": build_heat_pump(heat_pump),
                 "live_ws": latest_ws_snapshot(),
             }
             record.update(payload)
