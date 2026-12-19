@@ -85,7 +85,7 @@ def main():
     poll_seconds = float(os.environ.get("POLL_SECONDS", "15"))
 
     last_ts = last_journal_timestamp(journal_path)
-    last_prices_fp = None
+    last_prices_bucket = None
     print(f"decision collector: api={api_url} journal={journal_path} "
           f"heat_pump={'on' if heat_pump_url else 'off'} "
           f"resuming after {last_ts}", flush=True)
@@ -121,16 +121,19 @@ def main():
                   f"soc={payload.get('soc_percent')}%)", flush=True)
 
         try:
-            prices = fetch_json(prices_url)
-            fp = payload_fingerprint(prices)
-            if fp != last_prices_fp:
+            # One snapshot per quarter-hour bucket: the prices payload
+            # contains volatile live fields, so fingerprinting the raw
+            # payload would journal on nearly every poll.
+            bucket = int(time.time() // 900)
+            if bucket != last_prices_bucket:
+                prices = fetch_json(prices_url)
                 append_record(journal_path, {
                     "type": "prices_snapshot",
                     "collected_at": datetime.now(timezone.utc).isoformat(),
                     "heat_pump": heat_pump,
                     "prices": prices,
                 })
-                last_prices_fp = fp
+                last_prices_bucket = bucket
         except Exception as exc:
             print(f"decision collector: prices fetch failed: {exc}",
                   flush=True)
