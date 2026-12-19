@@ -18,6 +18,10 @@ services:
       SEUSS_OBSERVATION_ONLY: "1"
     ports:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
+      # Live-update websocket: the UI falls back to a direct
+      # same-host connection on port 8765 (hardcoded in the views),
+      # so the host port must be 8765 for the browser to reach it.
+      - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_WS_HOST_PORT:-8765}:8765"
     volumes:
       - ./docker-test/config.json:/app/config.json
       - ./docker-test/logs:/app/logs
