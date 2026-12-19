@@ -25,6 +25,38 @@ services:
     volumes:
       - ./docker-test/config.json:/app/config.json
       - ./docker-test/logs:/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Decision journal: polls the observation SEUSS's API once per
+  # evaluation cycle and appends a structured JSONL record (inputs,
+  # economic verdict + reasons, simulation shadow, heat pump if
+  # HEAT_PUMP_API_URL is set) to docker-test/logs/decisions.jsonl.
+  # The rotating free-text log alone is not analyzable afterwards.
+  seuss-decision-collector:
+    build: .
+    image: seuss-observation:local
+    container_name: seuss-decision-collector
+    restart: unless-stopped
+    entrypoint: ["python", "docker/decision_collector.py"]
+    environment:
+      TZ: ${TZ:-Europe/Vienna}
+      SEUSS_API_URL: "http://seuss-observation:5000/api/battery"
+      SEUSS_PRICES_URL: "http://seuss-observation:5000/api/prices"
+      JOURNAL_PATH: "/app/logs/decisions.jsonl"
+      HEAT_PUMP_API_URL: ${HEAT_PUMP_API_URL:-}
+    volumes:
+      - ./docker-test/logs:/app/logs
+    depends_on:
+      - seuss-observation
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
       # NOTE: status.json deliberately NOT bind-mounted as a single
       # file -- StatsManager persists it by atomic rename, which
       # fails with EBUSY on a bind-mounted file. The container's own
