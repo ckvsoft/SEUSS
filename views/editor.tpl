@@ -36,6 +36,10 @@
                 economics_keys = [
                     "economic_price_ceiling",
                     "round_trip_efficiency",
+                    "round_trip_efficiency_source",
+                    "battery_wear_cost_ct_per_kwh",
+                    "economic_simulation_shadow",
+                    "soc_target_resume_gap_percent",
                 ]
                 # Grid tariff (Austria, from ~2027): the demand-charge
                 # limiter + the SNAP/WiNAP grid-fee windows. Short
@@ -78,6 +82,9 @@
                     "charging_strategy": "Charging strategy",
                     "economic_price_ceiling": "Economic price ceiling (ct/kWh)",
                     "round_trip_efficiency": "Round-trip efficiency",
+                    "round_trip_efficiency_source": "Round-trip efficiency source",
+                    "battery_wear_cost_ct_per_kwh": "Battery wear cost (ct/kWh)",
+                    "economic_simulation_shadow": "Simulation shadow comparison (log only)",
                     "soc_target_resume_gap_percent": "SOC-target resume gap (%)",
                     # Control
                     "setpoint_refresh_seconds": "Setpoint refresh (s)",
@@ -143,6 +150,8 @@
                 grouped_keys = set(solar_keys + battery_keys + economics_keys + grid_keys + deprecated_keys)
                 section_keys = ["ess_unit", "markets", "prices", "pv_panels", "smart_switches", "solar_forecast_providers"]
                 %>
+                <details class="cfg-section">
+                    <summary>General</summary>
                 % for key, value in config.items():
                     % if key not in section_keys and key not in grouped_keys and key not in deprecated_keys:
                         <%
@@ -178,8 +187,10 @@
                     % end
                 % end
 
-                <fieldset>
-                    <legend>Solar Forecast</legend>
+                </details>
+
+                <details class="cfg-section">
+                    <summary>Solar Forecast</summary>
                     % for key in solar_keys:
                         % if key in config:
                             <%
@@ -203,10 +214,10 @@
                             % end
                         % end
                     % end
-                </fieldset>
+                </details>
 
-                <fieldset>
-                    <legend>Battery / Charging</legend>
+                <details class="cfg-section" open>
+                    <summary>Battery / Charging</summary>
                     <p class="economic-note" id="economic-note" {{ '' if economic_mode else 'style="display:none;"' }}>Economic mode active: the cap-only rules (covering-block, cheaper-cluster, hard cap) are hidden while dormant &mdash; the marginal-price rule decides. They re-appear when the strategy is switched back to Cap.</p>
                     % if isinstance(config.get("prices"), list) and config["prices"] and "charging_strategy" in config["prices"][0]:
                         <%
@@ -251,10 +262,10 @@
                             </div>
                         % end
                     % end
-                </fieldset>
+                </details>
 
-                <fieldset>
-                    <legend>Economic strategy</legend>
+                <details class="cfg-section" open>
+                    <summary>Economic strategy</summary>
                     % for key in economics_keys:
                         % if key in config:
                             <%
@@ -273,15 +284,20 @@
                                 <br/>
                                 <input type="hidden" id="{{ key }}_hidden" name="{{ key }}" value="off">
                                 <input type="checkbox" id="{{ key }}" name="{{ key }}" {{ 'checked' if value == True else '' }}><br/>
+                            % elif key == "round_trip_efficiency_source":
+                                <select id="{{ key }}" name="{{ key }}">
+                                    <option value="config" {{ 'selected' if value == 'config' else '' }}>Config value</option>
+                                    <option value="measured" {{ 'selected' if value == 'measured' else '' }}>Measured (last 14 days)</option>
+                                </select><br>
                             % else:
                                 <input type="text" id="{{ key }}" name="{{ key }}" value="{{ value }}"><br>
                             % end
                         % end
                     % end
-                </fieldset>
+                </details>
 
-                <fieldset>
-                    <legend>Grid Tariff</legend>
+                <details class="cfg-section">
+                    <summary>Grid Tariff</summary>
                     <p>15-minute demand limiter: hard limit = MUST tier (never exceed), soft limit = bonus tier. The two SOC (%) values are SEUSS-side floors only &mdash; the effective floor is the higher of the value shown and the ESS minimum SOC read live from Venus. Example: a Venus minimum SOC of 60% overrides both defaults shown here (30% / 50%); you do not need to set them.</p>
                     % for key in grid_keys:
                         % if key in config:
@@ -308,11 +324,11 @@
                             <br/>
                         % end
                     % end
-                </fieldset>
+                </details>
 
                 % if isinstance(config["prices"], list):
-                    <fieldset>
-                        <legend>Prices</legend>
+                    <details class="cfg-section" open>
+                        <summary>Prices</summary>
                         % for price_data in config["prices"]:
                             % for field_key, field_value in price_data.items():
                                 % if field_key == "charging_strategy":
@@ -340,7 +356,7 @@
                                 </div>
                             % end
                         % end
-                    </fieldset>
+                    </details>
                 % else:
                     <p>Prices is not a list!</p>
                 % end
