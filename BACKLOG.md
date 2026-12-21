@@ -74,11 +74,12 @@ user's MQTT setup; the field exists but is not yet wired.
 
 `OpenMeteo._panel_area_m2` now derives the area from totPower
 (1 kWp = 5 m² at a fixed 20 % module efficiency) when total_area is
-unset/0, and the template panel entries no longer carry
-total_area/efficiency. Existing configs with area+efficiency keep
-their exact historic scale (and trained adjustment factors); the
-learned actual-vs-forecast factors absorb the remaining derating,
-so a per-panel efficiency knob is no longer needed.
+unset/0; total_area stays in the template/config as the per-panel
+size input, only the per-panel efficiency knob is gone (fixed
+20 % internally, with an explicit legacy efficiency value still
+honoured when present). Existing configs keep their exact historic
+scale (and trained adjustment factors); the learned
+actual-vs-forecast factors absorb the remaining derating.
 
 ## Naming: `current_hour_solar_yield`
 
