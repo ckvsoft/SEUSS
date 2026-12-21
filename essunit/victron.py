@@ -122,14 +122,17 @@ class Victron(ESSUnit):
 
         self.only_observation = bool(only_observation_value)
         if only_observation_value:
-            # Observation must NEVER write -- on classic firmware the
-            # old reset path (set_charge('off') + set_discharge('on'))
-            # published scheduler/discharge registers. Hands-off via
-            # peek only: no keeper is created, nothing is published,
-            # the foreign system's settings stay exactly as they are.
+            # Observation locks only the charge/discharge writers
+            # (see _observation_blocked call sites): the classic
+            # reset path (set_charge('off') + set_discharge('on'))
+            # must not publish scheduler/discharge registers, but an
+            # existing grid-setpoint regulation (demand limiter /
+            # manual overlay) is left untouched -- it deactivates
+            # itself via its own inactive state (e.g. feed-in -1).
             self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
-            self.logger.log.info(f"ESS Unit {self._name} is in observation mode: no writes.")
-            self.set_hands_off()
+            self.logger.log.info(
+                f"ESS Unit {self._name} is in observation mode: "
+                f"charge/discharge writes locked.")
         elif not enabled_value:
             self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
             self.logger.log.info(f"ESS Unit {self._name} has been disabled.")
@@ -279,10 +282,14 @@ class Victron(ESSUnit):
     def _observation_blocked(self, action):
         """
         True (and logged) when this unit runs in observation mode.
-        Every write path -- setters, keeper bridge, low-level
-        publish -- funnels through this check, so an observation run
-        against a live system cannot publish a single register,
-        regardless of firmware path or UI actions.
+        Scope is deliberately narrow: only the Victron
+        charge/discharge writers (set_charge, set_discharge, active
+        SOC limit and the classic register publishes behind them)
+        are locked. Grid-setpoint regulation (manual feed-in overlay
+        and the demand limiter, both keeper-based) is NOT locked --
+        it deactivates itself via its own inactive state (feed-in
+        slider at -1), and smart switches are independent actuators
+        that follow their own decisions in every mode.
         """
         if getattr(self, "only_observation", False):
             self.logger.log.warning(
@@ -320,8 +327,6 @@ class Victron(ESSUnit):
         setpoint path only: the classic register backend has no such
         channel. Returns True when the command reached the keeper.
         """
-        if self._observation_blocked("manual feed-in"):
-            return False
         if self.hub4_available():
             self._keeper().set_manual_feedin(watts)
             return True
@@ -372,8 +377,6 @@ class Victron(ESSUnit):
         grid import setpoint, so the demand cap cannot be enforced there.
         Returns True when the values reached the keeper.
         """
-        if self._observation_blocked("demand control"):
-            return False
         if self.hub4_available():
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w)
