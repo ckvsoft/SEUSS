@@ -90,7 +90,7 @@
                     "feedin_max_w": "Feed-in slider max (W)",
                     "feedin_min_soc_percent": "Feed-in min SOC (%)",
                     # Grid tariff
-                    "grid_tariff_enabled": "Enabled",
+                    "grid_tariff_enabled": "Demand limiter / grid tariff enabled",
                     "grid_demand_peak_limit_w": "Hard limit (W) - MUST tier",
                     "grid_demand_peak_target_w": "Soft limit (W) - bonus tier / charge cap",
                     "grid_demand_peak_shaving": "Hard peak shaving (battery covers peaks over hard limit)",
