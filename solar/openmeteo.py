@@ -27,6 +27,32 @@ from solar.abstract_classes.solarforecast import SolarForecastProvider
 class OpenMeteo(SolarForecastProvider):
     name = "OpenMeteo"
 
+    # Fixed module efficiency for the area derivation below. The
+    # forecast's learned adjustment factors (actual vs predicted,
+    # per cloud bin) absorb the remaining module/inverter derating,
+    # so a per-panel efficiency knob only duplicated what the
+    # calibration already learns.
+    DERIVED_MODULE_EFFICIENCY = 0.20
+
+    @classmethod
+    def _panel_area_m2(cls, panel):
+        """
+        Panel area for the GTI conversion: the configured
+        total_area when present (existing configs keep their exact
+        historic scale, including their trained adjustment factors),
+        otherwise derived from totPower at the fixed module
+        efficiency (1 kWp = 5 m2 at 20 % under STC). This removes
+        total_area/efficiency from what a new panel entry must
+        supply -- totPower is the one physical size that matters.
+        """
+        area = float(panel.get('total_area', 0) or 0)
+        if area > 0:
+            return area
+        kwp = float(panel.get('totPower', 0) or 0)
+        if kwp <= 0:
+            return 0.0
+        return kwp * 1000.0 / (1000.0 * cls.DERIVED_MODULE_EFFICIENCY)
+
     def fetch_panel_raw(self, panel):
         timezone = pytz.timezone(self.config.time_zone)
         now = datetime.now(timezone)
@@ -88,8 +114,11 @@ class OpenMeteo(SolarForecastProvider):
 
         # Build a 48-slot raw Wh array. open-meteo returns GTI (W/m^2)
         # at hourly granularity; we convert via area * efficiency. The
-        # base-class applies damping + capping afterwards.
-        area = float(panel.get('total_area', 0) or 0)
+        # base-class applies damping + capping afterwards. efficiency
+        # is legacy-only: present it keeps the historic scale of
+        # existing configs; absent, the fixed module efficiency with
+        # the totPower-derived area applies (see _panel_area_m2).
+        area = self._panel_area_m2(panel)
         eff = float(panel.get('efficiency', 20) or 20) / 100.0
 
         hourly_wh = [0.0] * 48

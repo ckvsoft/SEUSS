@@ -70,15 +70,15 @@ losses remain invisible because we can't measure DC before vs. after
 the charger -- unless P_DC_inverter_Charger is populated by the
 user's MQTT setup; the field exists but is not yet wired.
 
-## OpenMeteo: total_area + efficiency vs totPower
+## OpenMeteo: total_area + efficiency vs totPower (RESOLVED)
 
-`total_area = 0` (the default) silently zeros the per-panel forecast.
-Documented in the README tooltip in fix4. A future revision could
-either remove total_area + efficiency from the schema and derive
-everything from totPower (kWp), or change the default for new installs
-so it produces a sensible forecast without the user having to know
-the m^2 of their panels. Both declined during fix4 in favour of
-"docs only" so existing calibrated setups don't shift.
+`OpenMeteo._panel_area_m2` now derives the area from totPower
+(1 kWp = 5 m² at a fixed 20 % module efficiency) when total_area is
+unset/0, and the template panel entries no longer carry
+total_area/efficiency. Existing configs with area+efficiency keep
+their exact historic scale (and trained adjustment factors); the
+learned actual-vs-forecast factors absorb the remaining derating,
+so a per-panel efficiency knob is no longer needed.
 
 ## Naming: `current_hour_solar_yield`
 
