@@ -297,8 +297,6 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": -90,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
@@ -316,8 +314,6 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": 0,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
@@ -335,8 +331,6 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": 90,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
