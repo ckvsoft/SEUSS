@@ -61,6 +61,15 @@ label {
     color: #555;
 }
 
+/* Checkbox rows: keep label and box on one line (the label rule
+   above is block-level for text/select fields). */
+label:has(+ input[type="checkbox"]),
+label:has(+ input[type="hidden"] + input[type="checkbox"]) {
+    display: inline-block;
+    margin-right: 8px;
+    margin-bottom: 10px;
+}
+
 select,
 input[type="text"],
 input[type="password"] {
