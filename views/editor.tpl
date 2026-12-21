@@ -230,7 +230,6 @@
 
                 <details class="cfg-section" id="cfg-charging-prices" open>
                     <summary>Charging &amp; Prices</summary>
-                    <p class="economic-note" id="economic-note" {{ '' if economic_mode else 'style="display:none;"' }}>Economic mode active: the cap-only rules (covering-block, cheaper-cluster, hard cap) are hidden while dormant &mdash; the marginal-price rule decides. They re-appear when the strategy is switched back to Cap.</p>
                     % if isinstance(config.get("prices"), list) and config["prices"] and "charging_strategy" in config["prices"][0]:
                         <%
                         strategy_value = config["prices"][0]["charging_strategy"]
