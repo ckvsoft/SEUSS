@@ -198,6 +198,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
                         var input;
                         if (typeof currentItem[fieldKey] === 'boolean') {
+                            label.style.display = 'inline-block';
+                            label.style.marginRight = '8px';
                             input = document.createElement('input');
                             input.setAttribute('type', 'checkbox');
                             input.setAttribute('id', selectedSection + ':' + currentItem.name + ':' + fieldKey);
