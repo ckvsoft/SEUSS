@@ -150,7 +150,7 @@
                 grouped_keys = set(solar_keys + battery_keys + economics_keys + grid_keys + deprecated_keys)
                 section_keys = ["ess_unit", "markets", "prices", "pv_panels", "smart_switches", "solar_forecast_providers"]
                 %>
-                <details class="cfg-section">
+                <details class="cfg-section" id="cfg-general">
                     <summary>General</summary>
                 % for key, value in config.items():
                     % if key not in section_keys and key not in grouped_keys and key not in deprecated_keys:
@@ -189,7 +189,7 @@
 
                 </details>
 
-                <details class="cfg-section">
+                <details class="cfg-section" id="cfg-solar">
                     <summary>Solar Forecast</summary>
                     % for key in solar_keys:
                         % if key in config:
@@ -216,7 +216,7 @@
                     % end
                 </details>
 
-                <details class="cfg-section" open>
+                <details class="cfg-section" id="cfg-battery" open>
                     <summary>Battery / Charging</summary>
                     <p class="economic-note" id="economic-note" {{ '' if economic_mode else 'style="display:none;"' }}>Economic mode active: the cap-only rules (covering-block, cheaper-cluster, hard cap) are hidden while dormant &mdash; the marginal-price rule decides. They re-appear when the strategy is switched back to Cap.</p>
                     % if isinstance(config.get("prices"), list) and config["prices"] and "charging_strategy" in config["prices"][0]:
@@ -264,7 +264,7 @@
                     % end
                 </details>
 
-                <details class="cfg-section" open>
+                <details class="cfg-section" id="cfg-economic" open>
                     <summary>Economic strategy</summary>
                     % for key in economics_keys:
                         % if key in config:
@@ -296,7 +296,7 @@
                     % end
                 </details>
 
-                <details class="cfg-section">
+                <details class="cfg-section" id="cfg-grid">
                     <summary>Grid Tariff</summary>
                     <p>15-minute demand limiter: hard limit = MUST tier (never exceed), soft limit = bonus tier. The two SOC (%) values are SEUSS-side floors only &mdash; the effective floor is the higher of the value shown and the ESS minimum SOC read live from Venus. Example: a Venus minimum SOC of 60% overrides both defaults shown here (30% / 50%); you do not need to set them.</p>
                     % for key in grid_keys:
@@ -327,7 +327,7 @@
                 </details>
 
                 % if isinstance(config["prices"], list):
-                    <details class="cfg-section" open>
+                    <details class="cfg-section" id="cfg-prices" open>
                         <summary>Prices</summary>
                         % for price_data in config["prices"]:
                             % for field_key, field_value in price_data.items():
