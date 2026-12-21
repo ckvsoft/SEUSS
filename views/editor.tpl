@@ -307,7 +307,6 @@
 
                 <details class="cfg-section" id="cfg-grid">
                     <summary>Grid Tariff</summary>
-                    <p>15-minute demand limiter: hard limit = MUST tier (never exceed), soft limit = bonus tier. The two SOC (%) values are SEUSS-side floors only &mdash; the effective floor is the higher of the value shown and the ESS minimum SOC read live from Venus. Example: a Venus minimum SOC of 60% overrides both defaults shown here (30% / 50%); you do not need to set them.</p>
                     % for key in grid_keys:
                         % if key in config:
                             <%
