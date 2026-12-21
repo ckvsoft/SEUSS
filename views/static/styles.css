@@ -99,6 +99,16 @@ legend {
     padding: 2px 0 8px;
 }
 
+.cfg-subhead {
+    margin: 18px 0 8px;
+    color: #333;
+    font-size: 1em;
+}
+
+body.dark-mode .cfg-subhead {
+    color: #ccc;
+}
+
 .economic-note {
     font-style: italic;
     opacity: 0.85;

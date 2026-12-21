@@ -101,6 +101,24 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
+    // Left-column jump combobox: open exactly the chosen section
+    // (closing the others -- the toggle handlers persist that) and
+    // scroll it into view.
+    var sectionJump = document.getElementById('cfgSectionJump');
+    if (sectionJump) {
+        sectionJump.addEventListener('change', function () {
+            if (!sectionJump.value) return;
+            document.querySelectorAll('.cfg-section').forEach(
+                function (section) {
+                    section.open = (section.id === sectionJump.value);
+                });
+            var target = document.getElementById(sectionJump.value);
+            if (target) {
+                target.scrollIntoView({behavior: 'smooth', block: 'start'});
+            }
+        });
+    }
+
     var selectedSectionElement = document.getElementById('selectedSection');
 
     if (!selectedSectionElement) {
