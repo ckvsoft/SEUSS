@@ -150,6 +150,14 @@
                 grouped_keys = set(solar_keys + battery_keys + economics_keys + grid_keys + deprecated_keys)
                 section_keys = ["ess_unit", "markets", "prices", "pv_panels", "smart_switches", "solar_forecast_providers"]
                 %>
+                <label class="tooltip" for="cfgSectionJump">Jump to section:</label>
+                <select id="cfgSectionJump" name="cfgSectionJump">
+                    <option value="">Select section…</option>
+                    <option value="cfg-general">General</option>
+                    <option value="cfg-solar">Solar forecast tuning</option>
+                    <option value="cfg-charging-prices">Charging &amp; Prices</option>
+                    <option value="cfg-grid">Grid Tariff</option>
+                </select>
                 <details class="cfg-section" id="cfg-general">
                     <summary>General</summary>
                 % for key, value in config.items():
@@ -190,7 +198,7 @@
                 </details>
 
                 <details class="cfg-section" id="cfg-solar">
-                    <summary>Solar Forecast</summary>
+                    <summary>Solar forecast tuning</summary>
                     % for key in solar_keys:
                         % if key in config:
                             <%
@@ -216,8 +224,8 @@
                     % end
                 </details>
 
-                <details class="cfg-section" id="cfg-battery" open>
-                    <summary>Battery / Charging</summary>
+                <details class="cfg-section" id="cfg-charging-prices" open>
+                    <summary>Charging &amp; Prices</summary>
                     <p class="economic-note" id="economic-note" {{ '' if economic_mode else 'style="display:none;"' }}>Economic mode active: the cap-only rules (covering-block, cheaper-cluster, hard cap) are hidden while dormant &mdash; the marginal-price rule decides. They re-appear when the strategy is switched back to Cap.</p>
                     % if isinstance(config.get("prices"), list) and config["prices"] and "charging_strategy" in config["prices"][0]:
                         <%
@@ -262,10 +270,7 @@
                             </div>
                         % end
                     % end
-                </details>
-
-                <details class="cfg-section" id="cfg-economic" open>
-                    <summary>Economic strategy</summary>
+                <h3 class="cfg-subhead">Economic tunables</h3>
                     % for key in economics_keys:
                         % if key in config:
                             <%
@@ -324,11 +329,8 @@
                             <br/>
                         % end
                     % end
-                </details>
-
                 % if isinstance(config["prices"], list):
-                    <details class="cfg-section" id="cfg-prices" open>
-                        <summary>Prices</summary>
+                    <h3 class="cfg-subhead">Prices &amp; blocks</h3>
                         % for price_data in config["prices"]:
                             % for field_key, field_value in price_data.items():
                                 % if field_key == "charging_strategy":
@@ -359,6 +361,7 @@
                     </details>
                 % else:
                     <p>Prices is not a list!</p>
+                    </details>
                 % end
         </div>
 
