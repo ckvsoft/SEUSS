@@ -82,6 +82,23 @@ legend {
     color: #333;
 }
 
+/* Collapsible config-editor sections (left column groups). Closed
+   sections keep their inputs submittable -- <details> only folds
+   the view, it does not disable the fields inside. */
+.cfg-section {
+    margin-bottom: 20px;
+    border: 1px solid #ccc;
+    padding: 10px;
+    background-color: #fff;
+}
+
+.cfg-section > summary {
+    font-weight: bold;
+    color: #333;
+    cursor: pointer;
+    padding: 2px 0 8px;
+}
+
 .economic-note {
     font-style: italic;
     opacity: 0.85;
@@ -141,6 +158,15 @@ body.dark-mode fieldset {
 }
 
 body.dark-mode legend {
+    color: #ccc;
+}
+
+body.dark-mode .cfg-section {
+    background-color: #444;
+    border-color: #666;
+}
+
+body.dark-mode .cfg-section > summary {
     color: #ccc;
 }
 
