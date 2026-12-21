@@ -771,12 +771,70 @@ class Conditions:
             return 0.0
         return value if value > 0.0 else 0.0
 
+    # Measured round-trip efficiency: minimum charged energy over
+    # the look-back window before the ratio is trusted.
+    MEASURED_RTE_MIN_CHARGED_WH = 50_000.0
+    MEASURED_RTE_DAYS = 14
+
+    def _measured_round_trip_efficiency(self):
+        """
+        Discharge/charge Wh of the last MEASURED_RTE_DAYS complete
+        days from the statistics, clamped [0.5, 1.0], or None when
+        the window holds too little cycling to trust (fresh install,
+        weekend-only battery, ...). Today is excluded -- its partial
+        totals would bias the ratio. Same value on both sides of the
+        loss accounting (charge cost and delivered supply), exactly
+        like the config scalar it replaces.
+        """
+        stats = getattr(self, "statsmanager", None)
+        if stats is None:
+            return None
+        try:
+            from datetime import date as _date, timedelta as _td
+            today = _date.today()
+            oldest = (today - _td(days=self.MEASURED_RTE_DAYS)).isoformat()
+            today_iso = today.isoformat()
+
+            def _window_total(key):
+                by_day = stats.get_data("powerconsumption", key)
+                if not isinstance(by_day, dict):
+                    return 0.0
+                total = 0.0
+                for day_iso, value in by_day.items():
+                    if not (oldest <= str(day_iso) < today_iso):
+                        continue
+                    try:
+                        total += max(0.0, float(value or 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                return total
+
+            charged = _window_total("battery_charge_wh_by_day")
+            discharged = _window_total("battery_discharge_wh_by_day")
+        except Exception:
+            return None
+        if charged < self.MEASURED_RTE_MIN_CHARGED_WH or discharged <= 0:
+            return None
+        return max(0.5, min(1.0, discharged / charged))
+
     def _normalized_efficiency(self):
         try:
-            efficiency = float(getattr(self.config, "round_trip_efficiency", 0.90))
+            efficiency = float(getattr(
+                getattr(self, "config", None),
+                "round_trip_efficiency", 0.90))
         except (TypeError, ValueError):
             efficiency = 0.90
-        return max(0.5, min(1.0, efficiency))
+        efficiency = max(0.5, min(1.0, efficiency))
+        self._measured_rte = None
+        source = getattr(
+            getattr(self, "config", None),
+            "round_trip_efficiency_source", "config")
+        if isinstance(source, str) and source.strip().lower() == "measured":
+            measured = self._measured_round_trip_efficiency()
+            self._measured_rte = measured
+            if measured is not None:
+                return measured
+        return efficiency
 
     def _battery_wear_cost_ct(self):
         """Configured wear cost in ct/kWh discharged (default 0)."""
@@ -937,6 +995,13 @@ class Conditions:
             "profile_days": 0,
             "pv_credit_wh": 0.0,
             "battery_wear_cost_ct": self._battery_wear_cost_ct(),
+            "round_trip_efficiency_source": (
+                "measured" if str(getattr(
+                    getattr(self, "config", None),
+                    "round_trip_efficiency_source", "config")
+                ).strip().lower() == "measured" else "config"),
+            "measured_round_trip_efficiency": getattr(
+                self, "_measured_rte", None),
             "basis": "inactive" if self.charging_strategy != "economic" else "unknown",
         }
         if self.charging_strategy != "economic":

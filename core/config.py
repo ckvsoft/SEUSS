@@ -76,6 +76,15 @@ class Config(Singleton):
         # against the displaced price. Victron's SystemEfficiency default
         # is 0.90.
         "round_trip_efficiency": 0.90,
+        # Where the economic rule gets its round-trip efficiency:
+        # "config" (default) uses the scalar above; "measured" derives
+        # it from the last 14 complete days of battery charge/discharge
+        # energies in the statistics (discharge/charge Wh, clamped
+        # [0.5, 1.0], needs >= 50 kWh charged in the window), falling
+        # back to the config value until enough history exists. The
+        # same value is used on both sides (charging cost and
+        # delivered supply), so the loss accounting stays symmetric.
+        "round_trip_efficiency_source": "config",
         # Battery wear cost (ct/kWh discharged) for the economic
         # rule's loss accounting: the effective cost of a charged
         # kWh is buy_price / round_trip_efficiency + wear. 0 (default)
@@ -499,6 +508,7 @@ class Config(Singleton):
             self.economic_price_ceiling = 60
             self.control_backend = "auto"
             self.round_trip_efficiency = 0.90
+            self.round_trip_efficiency_source = "config"
             self.battery_wear_cost_ct_per_kwh = 0.0
             self.economic_simulation_shadow = False
             # Days of per-day history to retain (energy_costs_by_day,
@@ -658,6 +668,12 @@ class Config(Singleton):
         # Clamp the efficiency to a sane band. Below 0.5 no battery is
         # that bad; above 1.0 would mean creating energy.
         self.round_trip_efficiency = max(0.5, min(1.0, self.round_trip_efficiency))
+        _rte_source = config_data.get("round_trip_efficiency_source", "config")
+        self.round_trip_efficiency_source = (
+            _rte_source.strip().lower()
+            if isinstance(_rte_source, str)
+            and _rte_source.strip().lower() in ("config", "measured")
+            else "config")
         # Wear cost clamp: negative would pay you to cycle (nonsense
         # here); above 100 ct/kWh no trade would ever clear.
         self.battery_wear_cost_ct_per_kwh = max(
