@@ -76,7 +76,14 @@ class SEUSS:
         self.solardata = Solardata()
         self.items = Itemlist.create_item_list([])
         self.smartswitches = SmartSwitchesManager()
-        self.smartswitches.turn_off_all()
+        if self._any_observation_essunit(self.config.config_data):
+            # Observation must not touch hardware -- not even the
+            # unconditional switch-off sweep at startup.
+            self.logger.log.info(
+                "Observation mode: skipping smartswitch switch-off "
+                "at startup (no writes).")
+        else:
+            self.smartswitches.turn_off_all()
         self.current_time = datetime.now()
 
     def handle_config_update(self, config_data):
@@ -559,6 +566,10 @@ class SEUSS:
         essunit = self._latest_essunit
         if essunit is None or not hasattr(essunit, "set_manual_feedin"):
             return {"status": "error", "message": "no ESS unit available"}
+        if self._is_observation_mode(essunit):
+            return {"status": "refused",
+                    "message": "observation mode: manual feed-in "
+                               "is disabled (no writes)"}
         try:
             watts = float(watts)
         except (TypeError, ValueError):
@@ -863,6 +874,17 @@ class SEUSS:
     # places that need to write hardware must use these wrappers --
     # bypassing them would silently break observation mode.
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _any_observation_essunit(config_data):
+        """True if any ESS unit in the raw config is observation-only."""
+        try:
+            units = (config_data or {}).get("ess_unit") or []
+        except AttributeError:
+            return False
+        return any(
+            isinstance(unit, dict) and bool(unit.get("only_observation"))
+            for unit in units)
 
     def _is_observation_mode(self, essunit):
         """True if the given essunit is configured `only_observation: true`."""
