@@ -377,6 +377,16 @@ class Victron(ESSUnit):
         grid import setpoint, so the demand cap cannot be enforced there.
         Returns True when the values reached the keeper.
         """
+        if getattr(self, "only_observation", False) and not (
+                hard_limit_w or charge_target_w or shaving
+                or shaving_cap_w):
+            # Pure reset (all zero/off) in observation mode: never
+            # create the keeper just to tell it "off" -- creating it
+            # would start its thread in HOLD and begin publishing
+            # grid setpoints. An ACTIVE limiter (hard > 0 etc.) is
+            # setpoint regulation and remains allowed (see
+            # _observation_blocked scope note).
+            return True
         if self.hub4_available():
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w)
