@@ -778,6 +778,21 @@ class Conditions:
             efficiency = 0.90
         return max(0.5, min(1.0, efficiency))
 
+    def _battery_wear_cost_ct(self):
+        """Configured wear cost in ct/kWh discharged (default 0)."""
+        try:
+            wear = float(getattr(
+                getattr(self, "config", None),
+                "battery_wear_cost_ct_per_kwh", 0.0))
+        except (TypeError, ValueError):
+            wear = 0.0
+        return max(0.0, min(100.0, wear))
+
+    def _battery_wear_cost_internal(self):
+        """Wear cost on the internal potency-14 price scale."""
+        return float(Utils.convert_to_millicents(
+            self._battery_wear_cost_ct()))
+
     @staticmethod
     def _pick_charge_power_w(measured, capability):
         """
@@ -921,6 +936,7 @@ class Conditions:
             "consumption_profile": "none",
             "profile_days": 0,
             "pv_credit_wh": 0.0,
+            "battery_wear_cost_ct": self._battery_wear_cost_ct(),
             "basis": "inactive" if self.charging_strategy != "economic" else "unknown",
         }
         if self.charging_strategy != "economic":
@@ -1285,7 +1301,8 @@ class Conditions:
                         # Marginal on the input side (RTE-divided) so the
                         # veto can compare the raw quarter price directly.
                         eff_marginal = (
-                            cut_price / self.round_trip_efficiency)
+                            cut_price / self.round_trip_efficiency
+                            + self._battery_wear_cost_internal())
                         if eff_marginal > (marginal or 0.0):
                             marginal = eff_marginal
                             info["basis"] = "preload"
@@ -1338,7 +1355,8 @@ class Conditions:
                         cut_price = self._merit_cut(offers, gap_wh, None)
                         if cut_price is not None:
                             eff_marginal = (
-                                cut_price / self.round_trip_efficiency)
+                                cut_price / self.round_trip_efficiency
+                                + self._battery_wear_cost_internal())
                             if eff_marginal > (marginal or 0.0):
                                 marginal = eff_marginal
                                 info["basis"] = "preload"
@@ -1350,8 +1368,12 @@ class Conditions:
             info["marginal_price"] = marginal
             if marginal is not None and marginal > 0:
                 # Highest quarter price still worth charging:
-                # cur / eff <= marginal  <=>  cur <= marginal * eff
-                info["threshold_quarter_price"] = marginal * self.round_trip_efficiency
+                # cur / eff + wear <= marginal
+                #   <=>  cur <= (marginal - wear) * eff
+                info["threshold_quarter_price"] = max(
+                    0.0,
+                    marginal - self._battery_wear_cost_internal()
+                ) * self.round_trip_efficiency
             return info
         except Exception as e:
             self.logger.log.warning(
@@ -1382,14 +1404,15 @@ class Conditions:
         if cur is None or marginal is None:
             return False
         try:
-            effective = float(cur) / self.round_trip_efficiency
+            effective = (float(cur) / self.round_trip_efficiency
+                         + self._battery_wear_cost_internal())
         except (TypeError, ZeroDivisionError, ValueError):
             return False
         should_abort = effective > marginal
         if should_abort:
             self.logger.log.info(
                 f"Economic abort: quarter {self._cent_str(cur)} ct "
-                f"(eff. {self._cent_str(effective)} ct after RTE) "
+                f"(eff. {self._cent_str(effective)} ct after RTE+wear) "
                 f"> marginal {self._cent_str(marginal)} ct "
                 f"(basis: {self.economic_info.get('basis')}, "
                 f"supply {self.economic_info.get('supply_wh', 0):.0f} Wh vs "
@@ -1862,7 +1885,8 @@ class Conditions:
                 marginal = self.economic_info.get("marginal_price")
                 if marginal is None:
                     return False
-                return (window_price_milli / self.round_trip_efficiency) > marginal
+                return (window_price_milli / self.round_trip_efficiency
+                        + self._battery_wear_cost_internal()) > marginal
             cap = Utils.convert_to_millicents(
                 float(self.config.charging_price_hard_cap)
             )

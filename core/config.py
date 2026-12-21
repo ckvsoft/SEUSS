@@ -76,6 +76,14 @@ class Config(Singleton):
         # against the displaced price. Victron's SystemEfficiency default
         # is 0.90.
         "round_trip_efficiency": 0.90,
+        # Battery wear cost (ct/kWh discharged) for the economic
+        # rule's loss accounting: the effective cost of a charged
+        # kWh is buy_price / round_trip_efficiency + wear. 0 (default)
+        # = wear ignored -- at typical household cycling (~150-350
+        # equivalent full cycles/year against a multi-thousand-cycle
+        # rating) the effect is negligible; set it only if you want
+        # marginal arbitrage trades to clear a wear hurdle.
+        "battery_wear_cost_ct_per_kwh": 0.0,
         # Simulation shadow comparison (economic strategy): when ON,
         # each charging evaluation also reads the chronological
         # projection's verdict for the CURRENT quarter and logs a
@@ -491,6 +499,7 @@ class Config(Singleton):
             self.economic_price_ceiling = 60
             self.control_backend = "auto"
             self.round_trip_efficiency = 0.90
+            self.battery_wear_cost_ct_per_kwh = 0.0
             self.economic_simulation_shadow = False
             # Days of per-day history to retain (energy_costs_by_day,
             # consumption_wh_by_day, etc.). 400 covers a full year-over-
@@ -639,6 +648,7 @@ class Config(Singleton):
         for attr, default in (
             ("economic_price_ceiling", 60),
             ("round_trip_efficiency", 0.90),
+            ("battery_wear_cost_ct_per_kwh", 0.0),
         ):
             raw = config_data.get(attr, default)
             try:
@@ -648,6 +658,10 @@ class Config(Singleton):
         # Clamp the efficiency to a sane band. Below 0.5 no battery is
         # that bad; above 1.0 would mean creating energy.
         self.round_trip_efficiency = max(0.5, min(1.0, self.round_trip_efficiency))
+        # Wear cost clamp: negative would pay you to cycle (nonsense
+        # here); above 100 ct/kWh no trade would ever clear.
+        self.battery_wear_cost_ct_per_kwh = max(
+            0.0, min(100.0, self.battery_wear_cost_ct_per_kwh))
 
         # VAT percent: type-safe, clamped to [0, 100]. 0 = off.
         try:
