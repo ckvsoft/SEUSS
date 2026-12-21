@@ -38,7 +38,6 @@
                     "round_trip_efficiency",
                     "round_trip_efficiency_source",
                     "battery_wear_cost_ct_per_kwh",
-                    "economic_simulation_shadow",
                     "soc_target_resume_gap_percent",
                 ]
                 # Grid tariff (Austria, from ~2027): the demand-charge
@@ -146,6 +145,11 @@
                     # Nothing left to choose -- hidden, documented in
                     # the README table.
                     "control_backend",
+                    # Diagnostic rollout switch for the simulation
+                    # shadow comparison (default off, log-only). Not an
+                    # end-user setting -- kept functional in config,
+                    # hidden from the editor like the deprecated keys.
+                    "economic_simulation_shadow",
                 ]
                 grouped_keys = set(solar_keys + battery_keys + economics_keys + grid_keys + deprecated_keys)
                 section_keys = ["ess_unit", "markets", "prices", "pv_panels", "smart_switches", "solar_forecast_providers"]
