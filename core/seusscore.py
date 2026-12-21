@@ -76,14 +76,7 @@ class SEUSS:
         self.solardata = Solardata()
         self.items = Itemlist.create_item_list([])
         self.smartswitches = SmartSwitchesManager()
-        if self._any_observation_essunit(self.config.config_data):
-            # Observation must not touch hardware -- not even the
-            # unconditional switch-off sweep at startup.
-            self.logger.log.info(
-                "Observation mode: skipping smartswitch switch-off "
-                "at startup (no writes).")
-        else:
-            self.smartswitches.turn_off_all()
+        self.smartswitches.turn_off_all()
         self.current_time = datetime.now()
 
     def handle_config_update(self, config_data):
@@ -455,18 +448,6 @@ class SEUSS:
         self.control_discharging(essunit, condition_discharging_result)
         self.control_switching(condition_switching_result, essunit=essunit)
 
-        # Observation must never touch the hardware: silence an existing
-        # setpoint keeper EVERY cycle. Otherwise a keeper left over from
-        # an earlier control run (or one created by the manual-feed-in
-        # state read) sits in HOLD and keeps publishing a grid setpoint,
-        # so the Victron imports from the grid despite observation mode.
-        if essunit is not None and self._is_observation_mode(essunit):
-            try:
-                if hasattr(essunit, "set_hands_off"):
-                    essunit.set_hands_off()
-            except Exception as e:
-                self.logger.log.debug(f"set hands-off failed: {e}")
-
         # Manual grid overlay guard refresh: an active slider state
         # (feed-in OR the grid-neutral hold) must survive the floors --
         # re-checked here each cycle (the slider command itself is
@@ -566,10 +547,6 @@ class SEUSS:
         essunit = self._latest_essunit
         if essunit is None or not hasattr(essunit, "set_manual_feedin"):
             return {"status": "error", "message": "no ESS unit available"}
-        if self._is_observation_mode(essunit):
-            return {"status": "refused",
-                    "message": "observation mode: manual feed-in "
-                               "is disabled (no writes)"}
         try:
             watts = float(watts)
         except (TypeError, ValueError):
@@ -745,11 +722,6 @@ class SEUSS:
         # configurations without any per-IP overrides, so existing setups
         # behave exactly as before.
         if self._smart_switches_have_per_ip_overrides():
-            if self._is_observation_mode(essunit):
-                self.logger.log.info(
-                    "[OBSERVATION] Would evaluate per-IP smartswitch logic"
-                )
-                return
             charging_count = getattr(
                 self.config, "number_of_lowest_prices_for_charging", 0
             ) or 0
@@ -875,17 +847,6 @@ class SEUSS:
     # bypassing them would silently break observation mode.
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _any_observation_essunit(config_data):
-        """True if any ESS unit in the raw config is observation-only."""
-        try:
-            units = (config_data or {}).get("ess_unit") or []
-        except AttributeError:
-            return False
-        return any(
-            isinstance(unit, dict) and bool(unit.get("only_observation"))
-            for unit in units)
-
     def _is_observation_mode(self, essunit):
         """True if the given essunit is configured `only_observation: true`."""
         if essunit is None:
@@ -901,18 +862,20 @@ class SEUSS:
         Push the grid demand limiter (demand charge) into the setpoint
         keeper each cycle. The hard ceiling and soft charge cap are pure
         config; the SHAVING permission folds the SOC floor in HERE because
-        the keeper has no SOC reading. Observation mode writes nothing.
+        the keeper has no SOC reading. This is grid-setpoint regulation,
+        which observation mode deliberately does NOT lock: the observer
+        lock covers only the Victron charge/discharge writers (and the
+        manual overlay at -1 deactivates itself).
         """
         if essunit is None or not hasattr(essunit, "set_demand_control"):
             return
         enabled = bool(getattr(self.config, "grid_tariff_enabled", False))
         if not enabled:
-            if not self._is_observation_mode(essunit):
-                try:
-                    essunit.set_demand_control(0.0, 0.0, False)
-                except Exception as e:
-                    self.logger.log.debug(
-                        f"demand control reset failed: {e}")
+            try:
+                essunit.set_demand_control(0.0, 0.0, False)
+            except Exception as e:
+                self.logger.log.debug(
+                    f"demand control reset failed: {e}")
             return
         try:
             hard = float(getattr(
@@ -982,13 +945,6 @@ class SEUSS:
             from core.griddemand import effective_shaving_cap_w
             shaving_cap_w = effective_shaving_cap_w(
                 hard, target, True, soc, soft_floor, month_peak_w)
-        if self._is_observation_mode(essunit):
-            self.logger.log.info(
-                f"[OBSERVATION] Would set grid demand control "
-                f"(limit {hard:.0f} W, charge-cap {target:.0f} W, "
-                f"shaving {'on' if shaving else 'off'}, "
-                f"shave-cap {shaving_cap_w:.0f} W)")
-            return
         try:
             essunit.set_demand_control(hard, target, shaving, shaving_cap_w)
         except Exception as e:
@@ -1026,17 +982,12 @@ class SEUSS:
 
     def _apply_smartswitches(self, turn_on, essunit=None):
         """
-        Smartswitches don't belong to a single essunit, but they're part
-        of the same control decision. We treat them as observation-bound
-        when ANY essunit currently in scope is in observation mode --
-        the typical setup has one essunit, so this is a clean rule.
+        Smartswitches are independent actuators (their own relays and
+        loads) -- they have nothing to do with the Venus/ESS unit, so
+        observation mode does NOT bind them: they switch as decided.
+        The observer lock covers only the Victron charge/discharge
+        writers in _apply_charge/_apply_discharge/_apply_active_soc_limit.
         """
-        if self._is_observation_mode(essunit):
-            self.logger.log.info(
-                f"[OBSERVATION] Would turn smartswitches "
-                f"{'on' if turn_on else 'off'}"
-            )
-            return
         if turn_on:
             self.smartswitches.turn_on_all()
         else:
