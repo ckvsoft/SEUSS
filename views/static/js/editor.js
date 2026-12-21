@@ -80,6 +80,27 @@ function addConfigEntry(paramName) {
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+    // Remember the open/closed state of the left-column config
+    // sections across page reloads (per section id, in this
+    // browser only). Without a stored value the template default
+    // (open/closed attribute) applies.
+    document.querySelectorAll('.cfg-section').forEach(function (section) {
+        if (!section.id) return;
+        var storageKey = 'seuss-editor-section:' + section.id;
+        try {
+            var saved = localStorage.getItem(storageKey);
+            if (saved === 'open' || saved === 'closed') {
+                section.open = (saved === 'open');
+            }
+        } catch (e) { /* storage unavailable: template default */ }
+        section.addEventListener('toggle', function () {
+            try {
+                localStorage.setItem(
+                    storageKey, section.open ? 'open' : 'closed');
+            } catch (e) { /* ignore: state just won't persist */ }
+        });
+    });
+
     var selectedSectionElement = document.getElementById('selectedSection');
 
     if (!selectedSectionElement) {
