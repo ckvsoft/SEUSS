@@ -130,6 +130,10 @@ class SetpointKeeper:
 
     REFRESH_DEFAULT_S = 30
 
+    # SD settings the one-time guard reads/heals (see __init__).
+    DAY_REG_PATH = "/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day"
+    DISCHARGE_REG_PATH = "/settings/0/Settings/CGwacs/MaxDischargePower"
+
     def __init__(self, mqtt_config, unit_id, max_discharge_power,
                  logger=None):
         self.logger = logger or CustomLogger()
@@ -149,9 +153,13 @@ class SetpointKeeper:
         self._keepalive_topic = f"R/{self.unit_id}/keepalive"
 
         # Reads/writes for the two SD settings (only for the
-        # one-time legacy heals in the guard).
-        self._day_reg_path = "/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day"
-        self._discharge_reg_path = "/Settings/CGwacs/MaxDischargePower"
+        # one-time legacy heals in the guard). Paths must carry the
+        # settings/0 segment -- the bare "/Settings/..." form
+        # matches no published topic, so the guard read timed out
+        # silently and a stale MaxDischargePower=0 block (which
+        # blocks discharge forever) was never healed.
+        self._day_reg_path = self.DAY_REG_PATH
+        self._discharge_reg_path = self.DISCHARGE_REG_PATH
 
         # Live values (the GX pushes on change, not retained).
         self._consumption_topics = [
