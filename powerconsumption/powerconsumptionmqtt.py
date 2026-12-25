@@ -177,19 +177,24 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     except Exception:
                         pass
 
-                    # Live loss & efficiency from the energy balance
-                    # over the consistent snapshot values. While the PV
-                    # feed is out, use the reconstructed PV as input --
-                    # otherwise the balance is structurally short.
-                    _pv_eff = pv if not pv_stale else pv_estimate
-                    energy_in = _pv_eff + max(_grid, 0) + max(-_batt, 0)
-                    energy_out = _house + max(-_grid, 0) + max(_batt, 0)
-                    if energy_in > 0:
-                        loss = max(energy_in - energy_out, 0)
-                        efficiency = min((energy_out / energy_in) * 100, 100)
-                    else:
-                        loss = 0
-                        efficiency = 100
+                    # Realtime loss & efficiency from integrated
+                    # energy over rolling windows (15/60 min) instead
+                    # of the instantaneous frame ratio: components
+                    # arrive with skew, so the per-frame % jittered
+                    # between 0-100 at low power. Buckets use reported
+                    # PV (same definition as the daily loss); the
+                    # reconstructed PV above stays a display-only
+                    # fallback for the pv tile.
+                    try:
+                        _roll15 = self.get_rolling_loss_efficiency(15)
+                    except Exception:
+                        _roll15 = {}
+                    try:
+                        _roll60 = self.get_rolling_loss_efficiency(60)
+                    except Exception:
+                        _roll60 = {}
+                    loss = _roll15.get("loss_w")
+                    efficiency = _roll15.get("efficiency_pct")
 
                     self.soc = self.handler.get_power("SOC")
                     self.logger.log.debug(f"SOC received: {self.soc}")
@@ -229,6 +234,9 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'pv_estimate': pv_estimate,
                             'loss': loss,
                             'efficiency': efficiency,
+                            'loss60m_w': _roll60.get("loss_w"),
+                            'efficiency60m_pct': _roll60.get("efficiency_pct"),
+                            'imbalance15m_wh': _roll15.get("imbalance_wh"),
                             'consumptionD': self.get_daily_wh(),
                             'gridD': self.get_daily_grid_wh(),
                             'gridExportD': self.get_daily_grid_export_wh(),

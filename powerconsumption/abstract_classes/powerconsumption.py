@@ -408,6 +408,12 @@ class PowerConsumptionBase:
         # tiles; they don't drive any control decisions.
         self.daily_loss_wh = 0
         self.daily_imbalance_wh = 0
+        # Rolling-window realtime buckets: minute_epoch -> [input_Wh,
+        # usable_Wh] with the same input/usable definition as the
+        # daily diagnostic. RAM-only (rebuilt within minutes after a
+        # restart); drives realtime loss/efficiency instead of the
+        # jittery instantaneous frame ratio.
+        self._rolling_buckets = {}
         # Per-hour Wh breakdown for today (key "0".."23"). Reset on
         # day-rollover. Lets the stats UI show in WHICH hour a negative
         # imbalance accumulates -- nights with no PV vs days with PV
@@ -1191,6 +1197,20 @@ class PowerConsumptionBase:
         hkey = str(self.current_hour)
         self.loss_wh_by_hour_today[hkey] = self.loss_wh_by_hour_today.get(hkey, 0) + max(delta_wh, 0)
         self.imbalance_wh_by_hour_today[hkey] = self.imbalance_wh_by_hour_today.get(hkey, 0) + delta_wh
+        # Rolling-window buckets for realtime loss/efficiency: same
+        # input/usable powers as the daily diagnostic, integrated
+        # per minute. Averaging over the window removes the frame
+        # jitter of the instantaneous ratio (components arrive with
+        # skew; at night the % would otherwise swing 0-100).
+        if not hasattr(self, "_rolling_buckets"):
+            self._rolling_buckets = {}
+        _bkey = int(timestamp // 60)
+        _bucket = self._rolling_buckets.setdefault(_bkey, [0.0, 0.0])
+        _bucket[0] += input_p * time_diff
+        _bucket[1] += usable_p * time_diff
+        _cutoff = _bkey - 61
+        for _k in [k for k in self._rolling_buckets if k < _cutoff]:
+            del self._rolling_buckets[_k]
         self.logger.log.debug(
             f"Power balance tick: AC={ac_p:.0f}W grid={grid_p:.0f}W "
             f"battery={battery_p:.0f}W PV={pv_p:.0f}W -> input={input_p:.0f}W "
@@ -1615,6 +1635,56 @@ class PowerConsumptionBase:
     def get_daily_imbalance_wh(self):
         """Returns the integrated daily signed imbalance in Wh (input - usable, signed)."""
         return self.daily_imbalance_wh
+
+    def get_rolling_loss_efficiency(self, window_minutes=15,
+                                    timestamp=None):
+        """Realtime loss/efficiency from integrated energy over a
+        rolling window (default 15 min), NOT the instantaneous frame
+        ratio. Returns a dict with input/usable Wh, signed imbalance
+        Wh, loss in W (clamped >= 0) and efficiency % (clamped
+        0-100). loss_w/efficiency_pct are None while the window has
+        too little data (<120 s coverage or <40 W average input) —
+        a percentage at night-time trickle power is meaningless.
+        Imbalance stays signed so sensor gaps remain visible."""
+        now = time.time() if timestamp is None else float(timestamp)
+        window_minutes = int(window_minutes)
+        end_minute = int(now // 60)
+        start_minute = end_minute - window_minutes + 1
+        buckets = getattr(self, "_rolling_buckets", {}) or {}
+        input_wh = 0.0
+        usable_wh = 0.0
+        first_minute = None
+        for m in range(start_minute, end_minute + 1):
+            b = buckets.get(m)
+            if b:
+                if first_minute is None:
+                    first_minute = m
+                input_wh += b[0]
+                usable_wh += b[1]
+        if first_minute is None:
+            coverage_s = 0.0
+        else:
+            coverage_s = max(
+                0.0, now - max(start_minute * 60.0, first_minute * 60.0))
+        avg_input_w = input_wh * 3600.0 / coverage_s if coverage_s > 0 else 0.0
+        meaningful = coverage_s >= 120.0 and avg_input_w >= 40.0
+        imbalance_wh = input_wh - usable_wh
+        loss_w = None
+        efficiency_pct = None
+        if meaningful:
+            loss_w = round(max(imbalance_wh, 0.0) * 3600.0 / coverage_s, 1)
+            if input_wh > 0:
+                efficiency_pct = round(
+                    max(0.0, min(100.0, usable_wh / input_wh * 100.0)), 1)
+        return {
+            "window_minutes": window_minutes,
+            "input_wh": round(input_wh, 1),
+            "usable_wh": round(usable_wh, 1),
+            "imbalance_wh": round(imbalance_wh, 1),
+            "loss_w": loss_w,
+            "efficiency_pct": efficiency_pct,
+            "coverage_s": int(coverage_s),
+        }
 
     def get_hour_grid_wh(self):
         """Returns the current hour's grid import in Wh."""

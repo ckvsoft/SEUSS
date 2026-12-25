@@ -46,8 +46,8 @@
                         <div id="grid_power">Gridpower: -</div>
                         <div id="battery_power">Batterypower: -</div>
                         <div id="pv">Pv: -</div>
-                        <div id="loss">Loss: -</div>
-                        <div id="efficiency">Efficiency: -</div>
+                        <div id="loss">Loss (15 min): -</div>
+                        <div id="efficiency">Efficiency (15 min): -</div>
                     </div>
                     <div class="realtime-right">
                         <div id="averageWhD">Average Now: -</div>
@@ -209,8 +209,16 @@
                     updateValue("battery_power", "Batterypower", data.battery_power, "W");
                     updateValue("costs", "Current Hour Costs", data.costs, "¢");
                     updateValue("total_costs_today", "Total Costs Today", data.total_costs_today, "¢");
-                    updateValue("loss", "Loss", data.loss, "W");
-                    updateValue("efficiency", "Efficiency", data.efficiency, "%");
+                    updateValue("loss", "Loss (15 min)", data.loss, "W");
+                    updateValue("efficiency", "Efficiency (15 min)", data.efficiency, "%");
+                    if (typeof data.loss !== "number") {
+                        const lossEl = document.getElementById("loss");
+                        if (lossEl) lossEl.textContent = "Loss (15 min): -";
+                    }
+                    if (typeof data.efficiency !== "number") {
+                        const effEl = document.getElementById("efficiency");
+                        if (effEl) effEl.textContent = "Efficiency (15 min): -";
+                    }
                     if (data.pv_stale && typeof data.pv_estimate === "number") {
                         // PV feed dropped out (e.g. DTU/WLAN outage):
                         // show the forecast-based estimate, clearly
