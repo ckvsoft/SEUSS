@@ -812,11 +812,11 @@
             </tr>
             <tr>
                 <td>Economic-veto skips total</td>
-                <td>{{ stats['battery_skip_total'] }}</td>
+                <td>{{ stats['economic_skip_total'] }}</td>
             </tr>
             <tr>
                 <td>Cheaper-cluster skips total</td>
-                <td>{{ stats['battery_overnext_skip_total'] }}</td>
+                <td>{{ stats['cheaper_cluster_skip_total'] }}</td>
             </tr>
             <tr>
                 <td>Expensive-phase skips total</td>
