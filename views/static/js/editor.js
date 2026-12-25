@@ -231,6 +231,22 @@ document.addEventListener('DOMContentLoaded', function () {
 
                             fieldset.appendChild(hiddenInput);
 
+                        } else if (fieldKey === 'device_type') {
+                            input = document.createElement('select');
+                            input.setAttribute('id', selectedSection + ':' + currentItem.name + ':' + fieldKey);
+                            input.setAttribute('name', selectedSection + ':' + currentItem.name + ':' + fieldKey);
+                            [['vebus', 'VE.Bus (MultiPlus/Quattro)'],
+                             ['multi_rs', 'Multi RS (experimental)']].forEach(
+                                function (option) {
+                                    var opt = document.createElement('option');
+                                    opt.value = option[0];
+                                    opt.textContent = option[1];
+                                    if (String(currentItem[fieldKey]).toLowerCase() === option[0]) {
+                                        opt.selected = true;
+                                    }
+                                    input.appendChild(opt);
+                                });
+
                         } else {
                             input = document.createElement('input');
                             input.setAttribute('id', selectedSection + ':' + currentItem.name + ':' + fieldKey);

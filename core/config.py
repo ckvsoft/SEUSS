@@ -339,6 +339,7 @@ class Config(Singleton):
         "ess_unit": [
             {
                 "name": "Victron",
+                "device_type": "vebus",
                 "use_vrm": False,
                 "unit_id": "",
                 "ip_address": "venus.local",
@@ -756,6 +757,16 @@ class Config(Singleton):
         self.failback_market = config_data.get("failback_market", "")
 
         self.ess_units = config_data.get("ess_unit", [])
+        # Device family per ESS unit: "vebus" (MultiPlus/Quattro,
+        # hub4 keeper control) or "multi_rs" (Multi RS Solar / RS,
+        # com.victronenergy.acsystem registers). Unknown values
+        # normalize to "vebus". RS control paths are not implemented
+        # yet -- the selection is stored/validated so configs can
+        # declare the hardware ahead of RS support.
+        for _unit in self.ess_units:
+            if isinstance(_unit, dict):
+                _dt = str(_unit.get("device_type", "vebus")).strip().lower()
+                _unit["device_type"] = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         self.pv_panels = config_data.get("pv_panels", [])
         # New: list of forecast providers (OpenMeteo, Solcast, ...).
         # Empty/missing -> SolarForecastManager falls back to OpenMeteo

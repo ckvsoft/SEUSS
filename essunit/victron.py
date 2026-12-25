@@ -56,6 +56,13 @@ class Victron(ESSUnit):
         # the live config in handle_config_update, so an editor
         # toggle takes effect without a restart.
         self.only_observation = bool(kwargs.get("only_observation", False))
+        # Device family: "vebus" (MultiPlus/Quattro hub4 control,
+        # implemented) or "multi_rs" (Multi RS Solar / RS via
+        # com.victronenergy.acsystem -- control paths differ and are
+        # NOT implemented yet; setters refuse loudly instead of
+        # writing VE.Bus registers at an RS5500/6000).
+        _dt = str(kwargs.get("device_type", "vebus")).strip().lower()
+        self.device_type = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         self.mqtt_port = 1883
         self.subsribers = Subscribers()
         self.inverters = PvInverterResults()
@@ -103,6 +110,10 @@ class Victron(ESSUnit):
         only_observation_value = victron_ess_unit.get('only_observation') if victron_ess_unit else False
 
         self.only_observation = bool(only_observation_value)
+        _dt = str(
+            (victron_ess_unit or {}).get("device_type", "vebus")
+        ).strip().lower()
+        self.device_type = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         if only_observation_value:
             # Observation locks only the charge/discharge writers
             # (see _observation_blocked call sites): the classic
@@ -278,6 +289,22 @@ class Victron(ESSUnit):
             return True
         return False
 
+    def _rs_control_unsupported(self, action):
+        """
+        True (and logged as error) for device_type=multi_rs: the RS
+        family is controlled via com.victronenergy.acsystem paths
+        (/Ess/AcPowerSetpoint etc.), not the VE.Bus hub4 keeper.
+        Until an RS keeper exists, refuse control writes loudly
+        instead of sending VE.Bus registers at an RS unit.
+        """
+        if getattr(self, "device_type", "vebus") == "multi_rs":
+            self.logger.log.error(
+                f"{self._name}: device_type=multi_rs ({action}) -- "
+                "RS control paths are not implemented yet; "
+                "no write performed.")
+            return True
+        return False
+
     def _keeper(self):
         """Process singleton (essunit objects are rebuilt per cycle)."""
         return get_keeper(
@@ -307,6 +334,8 @@ class Victron(ESSUnit):
         setpoint path only: the classic register backend has no such
         channel. Returns True when the command reached the keeper.
         """
+        if self._rs_control_unsupported("manual feed-in"):
+            return False
         if self.hub4_available():
             self._keeper().set_manual_feedin(watts)
             return True
@@ -367,6 +396,8 @@ class Victron(ESSUnit):
             # setpoint regulation and remains allowed (see
             # _observation_blocked scope note).
             return True
+        if self._rs_control_unsupported("demand control"):
+            return False
         if self.hub4_available():
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w)
@@ -421,6 +452,8 @@ class Victron(ESSUnit):
     def set_discharge(self, status):
         if self._observation_blocked("set discharge"):
             return
+        if self._rs_control_unsupported("set discharge"):
+            return
         try:
             status_enum = ESSStatus(status.lower())
             hub4 = self._hub4_decision()
@@ -444,6 +477,8 @@ class Victron(ESSUnit):
 
     def set_charge(self, status):
         if self._observation_blocked("set charge"):
+            return
+        if self._rs_control_unsupported("set charge"):
             return
         try:
             status_enum = ESSStatus(status.lower())
