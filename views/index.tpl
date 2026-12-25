@@ -61,6 +61,7 @@
                         <div id="costs">Current Hour Costs: -</div>
                         <div id="total_costs_today">Total Costs Today: -</div>
                         <div id="consumptionRef">Demand reference: -</div>
+                        <div id="maxDischargeLimit">Inverter limit: -</div>
                     </div>
                 </div>
             </div>
@@ -389,10 +390,21 @@
         }
         function updateGridDemand() {
             var panel = document.getElementById('grid-demand-panel');
-            if (!panel) return;
+            var maxDischarge = document.getElementById('maxDischargeLimit');
+            if (!panel && !maxDischarge) return;
             fetch('/api/battery')
                 .then(function (r) { return r.json(); })
                 .then(function (d) {
+                    if (maxDischarge) {
+                        var fmtLimit = function (v) {
+                            if (v === null || v === undefined) return '-';
+                            return v < 0 ? 'off' : Math.round(v) + ' W';
+                        };
+                        maxDischarge.textContent = 'Inverter limit (GX/SEUSS): ' +
+                            fmtLimit(d.max_discharge_power_register) + ' / ' +
+                            fmtLimit(d.max_discharge_power_config);
+                    }
+                    if (!panel) return;
                     var gd = d && d.grid_demand;
                     if (!gd) { panel.style.display = 'none'; return; }
                     panel.style.display = '';
@@ -411,7 +423,8 @@
                 })
                 .catch(function () { /* keep last values */ });
         }
-        if (document.getElementById('grid-demand-panel')) {
+        if (document.getElementById('grid-demand-panel') ||
+            document.getElementById('maxDischargeLimit')) {
             setInterval(updateGridDemand, 5000);
             updateGridDemand();
         }
