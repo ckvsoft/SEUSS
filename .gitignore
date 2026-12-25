@@ -22,3 +22,5 @@ test/
 /status.json
 # Local Docker observation-test instance data (live Victron config)
 docker-test/
+# Local Docker production instance data (config, status, logs)
+data/
