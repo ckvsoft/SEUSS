@@ -47,7 +47,8 @@ The ESS unit is controlled over MQTT, so SEUSS does not have to run directly on 
 ## Tested
 
 - ***Linux Ubuntu >= 22.04***
-- ***Venus OS Raspberry >= v3.12***
+- ***Venus OS Raspberry >= v3.12*** (statistics/monitoring only below 3.50)
+- ***Venus OS >= 3.50 required for ESS control*** (hub4 RAM setpoint; the classic SD-register backend was removed)
 
 ## Install
 
@@ -236,10 +237,10 @@ Check `timestamp` for staleness — the value only updates while the SEUSS loop 
 | `only_observation`    | Only use this ESS unit for statistics — no conditions are executed.                                                                                                                                                                                                                                                            |
 | `enabled`             | This entry must be `enabled` to be used.                                                                                                                                                                                                                                                                                       |
 
-### Charge/discharge switching (classic backend)
+### Charge/discharge switching (hub4 keeper)
 
-- **VenusOS >= 3.50:** per-decision gating runs through the hub4 **RAM grid setpoint** (`/Overrides/Setpoint`, keeper modes CHARGE/FREE/HOLD) — no SD writes for switching; the SD registers keep your values (apart from the one-time heal of a stale `MaxDischargePower = 0` at keeper start). The `/Overrides/MaxDischargePower` path is not used: live tests on 3.80 showed the ESS control ignores it and follows the SD register (`hub4/0/MaxDischargePower`) instead.
-- **Older firmware:** the SD registers are toggled per decision (`Schedule/Charge/0/Day` 7/-7, `MaxDischargePower` value/0), written only on change.
+- **VenusOS >= 3.50 (required for control):** per-decision gating runs through the hub4 **RAM grid setpoint** (`/Overrides/Setpoint`, keeper modes CHARGE/FREE/HOLD) — no SD writes for switching; the SD registers keep your values (apart from the one-time heal of a stale `MaxDischargePower = 0` at keeper start). The `/Overrides/MaxDischargePower` path is not used: live tests on 3.80 showed the ESS control ignores it and follows the SD register (`hub4/0/MaxDischargePower`) instead.
+- **Older firmware:** no control writes are performed (the classic SD-register backend was removed); SEUSS still evaluates and logs its would-be decisions, statistics and APIs keep working.
 - SEUSS **never** writes `/Settings/DynamicEss/*`. A leftover `DynamicEss/Mode=4` (from an older build) disables the classic "Scheduled charge levels" feature on VenusOS 3.7x — set Dynamic ESS to off once if that page shows *Inactive*.
 
 ### aWATTar
