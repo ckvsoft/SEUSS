@@ -29,10 +29,8 @@
         "willPayload": "",
         "user": "",
         "password": "",
-        "name": "GX local broker",
         "compatmode": false,
-        "cleanStart": false,
-        "credentials": {}
+        "cleanStart": false
     },
     {
         "id": "wdhb0000000000000001",
