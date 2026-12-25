@@ -120,13 +120,11 @@ class Victron(ESSUnit):
             self.logger.log.info(f"ESS Unit {self._name} has been disabled.")
             self.logger.log.info(f"Charging mode is deactivated.")
             self.logger.log.info(f"Discharge mode is activated.")
-            if self.hub4_available():
-                # No control authority: setpoint streaming off
-                # (decay -> neutral); the SD setting stays untouched.
-                self.set_hands_off()
-            else:
-                self.set_charge('off')
-                self.set_discharge('on')
+            # No control authority: silence an existing keeper
+            # (peek only -- never creates one); SD settings stay
+            # untouched. The classic SD-toggle backend was removed
+            # with the Venus >= 3.50 requirement.
+            self.set_hands_off()
 
     def get_battery_current_voltage(self):
         try:
@@ -436,13 +434,10 @@ class Victron(ESSUnit):
                 # toggle from here.
                 self._keeper().set_discharge(status_enum == ESSStatus.ON)
                 return
-            value = self._process_result(self.subsribers.get('DisCharge', 'MaxDischargePower'))
-            if status_enum == ESSStatus.ON:
-                if value == self.max_discharge_power: return
-                self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/MaxDischargePower", self.max_discharge_power)
-            elif status_enum == ESSStatus.OFF:
-                if value == 0: return
-                self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/MaxDischargePower", 0)
+            self.logger.log.error(
+                "set_discharge: hub4 ESS control not available -- "
+                "VenusOS >= 3.50 is required for control; no "
+                "classic SD fallback write performed.")
 
         except (TypeError, ValueError) as e:
             self.logger.log.error(f"Error: {e}")
@@ -457,27 +452,16 @@ class Victron(ESSUnit):
                 self.logger.log.debug(
                     "set_charge deferred: hub4 probe pending")
                 return
+            if not hub4:
+                self.logger.log.error(
+                    "set_charge: hub4 ESS control not available -- "
+                    "VenusOS >= 3.50 is required for control; no "
+                    "classic SD fallback write performed.")
+                return
             if status_enum == ESSStatus.ON:
-                if hub4:
-                    self._keeper().set_charge(True, self._keeper_charge_power_w())
-                else:
-                    value = self._process_result(
-                        self.subsribers.get('Schedule', 'Day'))
-                    if value == 7: return
-                    self._set_scheduler()
-                    self._publish(
-                        f"/{self.unit_id}/settings/0/Settings/CGwacs/"
-                        "BatteryLife/Schedule/Charge/0/Day", 7)
+                self._keeper().set_charge(True, self._keeper_charge_power_w())
             elif status_enum == ESSStatus.OFF:
-                if hub4:
-                    self._keeper().set_charge(False)
-                else:
-                    value = self._process_result(
-                        self.subsribers.get('Schedule', 'Day'))
-                    if value == -7: return
-                    self._publish(
-                        f"/{self.unit_id}/settings/0/Settings/CGwacs/"
-                        "BatteryLife/Schedule/Charge/0/Day", -7)
+                self._keeper().set_charge(False)
 
         except (TypeError, ValueError) as e:
             self.logger.log.error(f"Error: {e}")
@@ -592,16 +576,6 @@ class Victron(ESSUnit):
         except (TypeError, json.JSONDecodeError) as e:
             self.logger.log.error(f"Error decoding JSON: {e}")
             return None
-
-    def _set_scheduler(self):
-        duration = self._process_result(self.subsribers.get('Schedule', 'Duration'))
-        soc = self._process_result(self.subsribers.get('Schedule', 'Soc'))
-        if duration != 0 and soc != 0: return
-        if duration == 0:
-            self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Duration", 86340)
-
-        if soc == 0:
-            self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Soc", 100)
 
     def _publish(self, topic, value, retain=False):
         if self._observation_blocked("publish"):
