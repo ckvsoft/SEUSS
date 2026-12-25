@@ -44,6 +44,25 @@ from core.log import CustomLogger
 from core.gridtariff import GridTariff
 from spotmarket.abstract_classes.itemlist import Itemlist
 
+
+def _public_ws_port():
+    """Browser-visible WebSocket port of THIS instance.
+
+    Inside Docker the WebSocket server always listens on container
+    port 8765, but the browser needs the HOST port it is published
+    on -- which differs per instance when several SEUSS containers
+    share one host (prod + observation). hardcoding 8765 in the
+    views made a second instance silently fall back to whichever
+    instance owns host port 8765 and display ITS live data. Docker
+    Compose passes the published port in as SEUSS_PUBLIC_WS_PORT;
+    direct Venus/LAN installs leave it unset (8765, legacy)."""
+    try:
+        port = int(os.environ.get("SEUSS_PUBLIC_WS_PORT", "") or 8765)
+    except (TypeError, ValueError):
+        return 8765
+    return port if 1 <= port <= 65535 else 8765
+
+
 class SEUSSWeb:
     def __init__(self):
         # Erstelle die Bottle-App und integriere Socket.IO
@@ -729,6 +748,7 @@ class SEUSSWeb:
 
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
+                        public_ws_port=_public_ws_port(),
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
                             self.config, "grid_tariff_enabled", False)))
@@ -1243,7 +1263,8 @@ class SEUSSWeb:
         }
 
         return template('stats', stats=stats_data,
-                        version=version.__version__, root=self.view_path)
+                        version=version.__version__, root=self.view_path,
+                        public_ws_port=_public_ws_port())
 
     # ------------------------------------------------------------------
     # SVG chart helpers for the stats page. Server-side rendering keeps

@@ -21,11 +21,15 @@ services:
       # env path, because the atomic-rename save cannot target a
       # single-file bind mount.
       SEUSS_STATUS_PATH: "/seuss-state/status.json"
+      # Browser-visible WebSocket host port of THIS instance (see
+      # docker-compose.yml): without it the page would hardcode
+      # 8765 and silently show another instance's live data when
+      # several SEUSS containers share one host.
+      SEUSS_PUBLIC_WS_PORT: "${SEUSS_WS_HOST_PORT:-8765}"
     ports:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
-      # Live-update websocket: the UI falls back to a direct
-      # same-host connection on port 8765 (hardcoded in the views),
-      # so the host port must be 8765 for the browser to reach it.
+      # Live-update websocket, published on SEUSS_WS_HOST_PORT and
+      # handed to this instance's pages as SEUSS_PUBLIC_WS_PORT.
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_WS_HOST_PORT:-8765}:8765"
     volumes:
       - ./docker-test/config.json:/app/config.json
