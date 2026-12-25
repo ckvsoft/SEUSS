@@ -43,7 +43,11 @@
         "broker": "wdbrk000000000000001",
         "x": 140,
         "y": 80,
-        "wires": [["wdhbfn00000000000001"]]
+        "wires": [
+            [
+                "wdhbfn00000000000001"
+            ]
+        ]
     },
     {
         "id": "wdhbfn00000000000001",
@@ -55,7 +59,9 @@
         "noerr": 0,
         "x": 360,
         "y": 80,
-        "wires": [["wddebug000000000000001"]]
+        "wires": [
+            []
+        ]
     },
     {
         "id": "wdmode000000000000001",
@@ -68,7 +74,11 @@
         "broker": "wdbrk000000000000001",
         "x": 140,
         "y": 160,
-        "wires": [["wdmodefn00000000000001"]]
+        "wires": [
+            [
+                "wdmodefn00000000000001"
+            ]
+        ]
     },
     {
         "id": "wdmodefn00000000000001",
@@ -80,14 +90,22 @@
         "noerr": 0,
         "x": 360,
         "y": 160,
-        "wires": [["wddebug000000000000001"]]
+        "wires": [
+            []
+        ]
     },
     {
         "id": "wdinj0000000000000001",
         "type": "inject",
         "z": "wdflow00000000000001",
         "name": "check alle 10 s",
-        "props": [{"p": "payload", "v": "", "vt": "str"}],
+        "props": [
+            {
+                "p": "payload",
+                "v": "",
+                "vt": "str"
+            }
+        ],
         "repeat": "10",
         "crontab": "",
         "once": false,
@@ -96,19 +114,30 @@
         "payloadType": "string",
         "x": 120,
         "y": 260,
-        "wires": [["wdlogic000000000000001"]]
+        "wires": [
+            [
+                "wdlogic000000000000001"
+            ]
+        ]
     },
     {
         "id": "wdlogic000000000000001",
         "type": "function",
         "z": "wdflow00000000000001",
         "name": "watchdog logic (armed=false = dry-run)",
-        "func": "const now = Date.now();\nif (!flow.get('startedAt')) { flow.set('startedAt', now); }\nconst STALE_MS = 180000;    // heartbeat older than 3 min = SEUSS/keeper dead\nconst DWELL_MS = 300000;    // min 5 min between mode switches (anti-flap)\nconst STABLE_TICKS = 4;     // heartbeats needed after a mode change to switch back\nlet lastHB = flow.get('lastHB') || 0;\nlet staleMs = lastHB ? (now - lastHB) : (now - flow.get('startedAt'));\nlet mode = flow.get('mode');\nlet modeSince = flow.get('modeSince') || now;\nlet armed = flow.get('armed') || false;\nlet action = null;\nif (mode === 3 && staleMs > STALE_MS && (now - modeSince) > DWELL_MS) {\n    action = { target: 1, reason: 'heartbeat stale ' + Math.round(staleMs / 1000) + 's in Mode 3' };\n} else if (mode === 1 && lastHB && staleMs < 30000 && (now - modeSince) > DWELL_MS) {\n    let ticks = (flow.get('hbCount') || 0) - (flow.get('hbCountAtMode') || 0);\n    if (ticks >= STABLE_TICKS) {\n        action = { target: 3, reason: 'heartbeat stable (' + ticks + ' ticks) in Mode 2' };\n    }\n}\nlet status = {\n    at: new Date(now).toISOString(),\n    mode: (mode === undefined ? 'unknown' : mode),\n    armed: armed,\n    heartbeat_age_s: Math.round(staleMs / 1000),\n    hbCount: flow.get('hbCount') || 0,\n    action: null\n};\nif (action) {\n    status.action = (armed ? 'WRITE Hub4Mode=' : 'DRY-RUN would write Hub4Mode=') + action.target + ' (' + action.reason + ')';\n    if (armed) {\n        msg.topic = 'W/d83add7fec91/settings/0/Settings/CGwacs/Hub4Mode';\n        msg.payload = JSON.stringify({ value: action.target });\n        return [msg, null];\n    }\n}\nmsg.payload = status;\nreturn [null, msg];\n",
+        "func": "const now = Date.now();\nif (!flow.get('startedAt')) { flow.set('startedAt', now); }\nconst STALE_MS = 180000;    // heartbeat older than 3 min = SEUSS/keeper dead\nconst DWELL_MS = 300000;    // min 5 min between mode switches (anti-flap)\nconst STABLE_TICKS = 4;     // heartbeats needed after a mode change to switch back\nlet lastHB = flow.get('lastHB') || 0;\nlet staleMs = lastHB ? (now - lastHB) : (now - flow.get('startedAt'));\nlet mode = flow.get('mode');\nlet modeSince = flow.get('modeSince') || now;\nlet armed = flow.get('armed') || false;\nlet action = null;\nif (mode === 3 && staleMs > STALE_MS && (now - modeSince) > DWELL_MS) {\n    action = { target: 1, reason: 'heartbeat stale ' + Math.round(staleMs / 1000) + 's in Mode 3' };\n} else if (mode === 1 && lastHB && staleMs < 30000 && (now - modeSince) > DWELL_MS) {\n    let ticks = (flow.get('hbCount') || 0) - (flow.get('hbCountAtMode') || 0);\n    if (ticks >= STABLE_TICKS) {\n        action = { target: 3, reason: 'heartbeat stable (' + ticks + ' ticks) in Mode 2' };\n    }\n}\ntry { const _fill = action ? (armed ? 'red' : 'yellow') : (staleMs > STALE_MS ? 'red' : (staleMs > 60000 ? 'yellow' : 'green'));\nnode.status({ fill: _fill, shape: 'dot', text: 'Mode ' + (mode === undefined ? '?' : mode) + ' \u00b7 HB ' + Math.round(staleMs / 1000) + 's \u00b7 ' + (armed ? 'ARMED' : 'dry-run') + (action ? ' \u00b7 ' + (armed ? 'WRITE ' : 'would write ') + action.target : '') }); } catch (e) {}\nlet status = {\n    at: new Date(now).toISOString(),\n    mode: (mode === undefined ? 'unknown' : mode),\n    armed: armed,\n    heartbeat_age_s: Math.round(staleMs / 1000),\n    hbCount: flow.get('hbCount') || 0,\n    action: null\n};\nif (action) {\n    status.action = (armed ? 'WRITE Hub4Mode=' : 'DRY-RUN would write Hub4Mode=') + action.target + ' (' + action.reason + ')';\n    if (armed) {\n        msg.topic = 'W/d83add7fec91/settings/0/Settings/CGwacs/Hub4Mode';\n        msg.payload = JSON.stringify({ value: action.target });\n        return [msg, null];\n    }\n}\nmsg.payload = status;\nreturn [null, msg];\n",
         "outputs": 2,
         "noerr": 0,
         "x": 380,
         "y": 260,
-        "wires": [["wdout0000000000000001"], ["wddebug000000000000001"]]
+        "wires": [
+            [
+                "wdout0000000000000001"
+            ],
+            [
+                "wddebug000000000000001"
+            ]
+        ]
     },
     {
         "id": "wdout0000000000000001",
@@ -145,7 +174,13 @@
         "type": "inject",
         "z": "wdflow00000000000001",
         "name": "ARM (Writes aktiv!)",
-        "props": [{"p": "payload", "v": "ARM", "vt": "str"}],
+        "props": [
+            {
+                "p": "payload",
+                "v": "ARM",
+                "vt": "str"
+            }
+        ],
         "repeat": "",
         "crontab": "",
         "once": false,
@@ -154,7 +189,11 @@
         "payloadType": "string",
         "x": 130,
         "y": 360,
-        "wires": [["wdarmfn000000000000001"]]
+        "wires": [
+            [
+                "wdarmfn000000000000001"
+            ]
+        ]
     },
     {
         "id": "wdarmfn000000000000001",
@@ -166,14 +205,24 @@
         "noerr": 0,
         "x": 360,
         "y": 360,
-        "wires": [["wddebug000000000000001"]]
+        "wires": [
+            [
+                "wddebug000000000000001"
+            ]
+        ]
     },
     {
         "id": "wddis0000000000000001",
         "type": "inject",
         "z": "wdflow00000000000001",
         "name": "DISARM (Dry-Run)",
-        "props": [{"p": "payload", "v": "DISARM", "vt": "str"}],
+        "props": [
+            {
+                "p": "payload",
+                "v": "DISARM",
+                "vt": "str"
+            }
+        ],
         "repeat": "",
         "crontab": "",
         "once": false,
@@ -182,7 +231,11 @@
         "payloadType": "string",
         "x": 130,
         "y": 420,
-        "wires": [["wddisfn000000000000001"]]
+        "wires": [
+            [
+                "wddisfn000000000000001"
+            ]
+        ]
     },
     {
         "id": "wddisfn000000000000001",
@@ -194,6 +247,10 @@
         "noerr": 0,
         "x": 360,
         "y": 420,
-        "wires": [["wddebug000000000000001"]]
+        "wires": [
+            [
+                "wddebug000000000000001"
+            ]
+        ]
     }
 ]
