@@ -802,16 +802,16 @@ class SEUSSWeb:
         # Skip-counter dict from the abort-condition tracking.
         skip_count_by_day = _get_dict("aborts", "skip_count_by_day")
         solar_skip_by_day = skip_count_by_day.get("solar_forecast") if isinstance(skip_count_by_day.get("solar_forecast"), dict) else {}
-        battery_skip_by_day = skip_count_by_day.get("battery_range") if isinstance(skip_count_by_day.get("battery_range"), dict) else {}
-        battery_overnext_skip_by_day = skip_count_by_day.get("battery_overnext") if isinstance(skip_count_by_day.get("battery_overnext"), dict) else {}
+        economic_skip_by_day = skip_count_by_day.get("economic") if isinstance(skip_count_by_day.get("economic"), dict) else {}
+        cheaper_cluster_skip_by_day = skip_count_by_day.get("cheaper_cluster_coming") if isinstance(skip_count_by_day.get("cheaper_cluster_coming"), dict) else {}
         battery_expensive_phase_skip_by_day = skip_count_by_day.get("battery_expensive_phase") if isinstance(skip_count_by_day.get("battery_expensive_phase"), dict) else {}
         soc_target_skip_by_day = skip_count_by_day.get("soc_target") if isinstance(skip_count_by_day.get("soc_target"), dict) else {}
         negative_price_skip_by_day = skip_count_by_day.get("negative_price_ahead") if isinstance(skip_count_by_day.get("negative_price_ahead"), dict) else {}
 
         # Lifetime skip totals.
         solar_skip_total = sm.get_data("aborts", "solar_forecast_total") or 0
-        battery_skip_total = sm.get_data("aborts", "battery_range_total") or 0
-        battery_overnext_skip_total = sm.get_data("aborts", "battery_overnext_total") or 0
+        economic_skip_total = sm.get_data("aborts", "economic_total") or 0
+        cheaper_cluster_skip_total = sm.get_data("aborts", "cheaper_cluster_coming_total") or 0
         battery_expensive_phase_skip_total = sm.get_data("aborts", "battery_expensive_phase_total") or 0
         soc_target_skip_total = sm.get_data("aborts", "soc_target_total") or 0
         negative_price_skip_total = sm.get_data("aborts", "negative_price_ahead_total") or 0
@@ -863,8 +863,8 @@ class SEUSSWeb:
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
                 "imbalance_wh": imbalance_by_day.get(iso_date, 0) or 0,
                 "solar_skips": int(solar_skip_by_day.get(iso_date, 0)),
-                "battery_skips": int(battery_skip_by_day.get(iso_date, 0)),
-                "battery_overnext_skips": int(battery_overnext_skip_by_day.get(iso_date, 0)),
+                "economic_skips": int(economic_skip_by_day.get(iso_date, 0)),
+                "cheaper_cluster_skips": int(cheaper_cluster_skip_by_day.get(iso_date, 0)),
                 "battery_expensive_phase_skips": int(battery_expensive_phase_skip_by_day.get(iso_date, 0)),
                 "soc_target_skips": int(soc_target_skip_by_day.get(iso_date, 0)),
                 "negative_price_skips": int(negative_price_skip_by_day.get(iso_date, 0)),
@@ -897,12 +897,12 @@ class SEUSSWeb:
                 (v or 0) for k, v in (solar_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
-            battery_skips = sum(
-                (v or 0) for k, v in (battery_skip_by_day or {}).items()
+            economic_skips = sum(
+                (v or 0) for k, v in (economic_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
-            battery_overnext_skips = sum(
-                (v or 0) for k, v in (battery_overnext_skip_by_day or {}).items()
+            cheaper_cluster_skips = sum(
+                (v or 0) for k, v in (cheaper_cluster_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
             battery_expensive_phase_skips = sum(
@@ -932,8 +932,8 @@ class SEUSSWeb:
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),
                 "imbalance_wh": _sum_range(imbalance_by_day, start_iso, end_iso),
                 "solar_skips": int(solar_skips),
-                "battery_skips": int(battery_skips),
-                "battery_overnext_skips": int(battery_overnext_skips),
+                "economic_skips": int(economic_skips),
+                "cheaper_cluster_skips": int(cheaper_cluster_skips),
                 "battery_expensive_phase_skips": int(battery_expensive_phase_skips),
                 "soc_target_skips": int(soc_target_skips),
                 "negative_price_skips": int(negative_price_skips),
@@ -1121,6 +1121,28 @@ class SEUSSWeb:
             forecast_hourly_today, actual_hourly_today
         , est_hourly_today)
 
+        # Grid-demand snapshot for the peak section: live quarter /
+        # gate state from the ess-state mirror, persisted month peak
+        # from StatsManager as fallback.
+        grid_demand_stats = {}
+        try:
+            grid_demand_stats = dict(
+                (self._ess_state or {}).get("grid_demand") or {})
+        except Exception:
+            grid_demand_stats = {}
+        if not grid_demand_stats:
+            try:
+                _mk = sm.get_data("griddemand", "month_key")
+                grid_demand_stats = {
+                    "month_peak_w": float(
+                        sm.get_data("griddemand", "month_peak_w") or 0.0),
+                    "month_key": (f"{int(_mk)//100:04d}-{int(_mk)%100:02d}"
+                                  if isinstance(_mk, (int, float))
+                                  and not isinstance(_mk, bool) else None),
+                }
+            except Exception:
+                grid_demand_stats = {}
+
         stats_data = {
             "today": _row_for(today_iso),
             "yesterday": _row_for(yesterday_iso),
@@ -1133,11 +1155,12 @@ class SEUSSWeb:
             ]),
             "battery_capacity_wh": battery_capacity_wh,
             "solar_skip_total": int(solar_skip_total),
-            "battery_skip_total": int(battery_skip_total),
-            "battery_overnext_skip_total": int(battery_overnext_skip_total),
+            "economic_skip_total": int(economic_skip_total),
+            "cheaper_cluster_skip_total": int(cheaper_cluster_skip_total),
             "battery_expensive_phase_skip_total": int(battery_expensive_phase_skip_total),
             "soc_target_skip_total": int(soc_target_skip_total),
             "negative_price_skip_total": int(negative_price_skip_total),
+            "grid_demand": grid_demand_stats,
             "intraday_svg": intraday_svg,
             "consumption_reference": consumption_reference,
             "history_svg": history_svg,

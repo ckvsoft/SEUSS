@@ -113,6 +113,7 @@
             color: #555;
         }
 
+        .stats-details summary { cursor: pointer; opacity: 0.75; }
         .stats-section-heading {
             padding: 0 1em;
             margin-top: 1em;
@@ -180,8 +181,8 @@
          data-today-loss="{{ stats['today']['loss_wh'] }}"
          data-today-imbalance="{{ stats['today']['imbalance_wh'] }}"
          data-today-solar-skips="{{ stats['today']['solar_skips'] }}"
-         data-today-battery-skips="{{ stats['today']['battery_skips'] }}"
-         data-today-battery-overnext-skips="{{ stats['today']['battery_overnext_skips'] }}"
+         data-today-economic-skips="{{ stats['today']['economic_skips'] }}"
+         data-today-cheaper-cluster-skips="{{ stats['today']['cheaper_cluster_skips'] }}"
          data-today-battery-expensive-phase-skips="{{ stats['today']['battery_expensive_phase_skips'] }}"
          data-today-soc-target-skips="{{ stats['today']['soc_target_skips'] }}"
          data-today-negative-price-skips="{{ stats['today']['negative_price_skips'] }}"
@@ -199,8 +200,8 @@
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
          data-yesterday-imbalance="{{ stats['yesterday']['imbalance_wh'] }}"
          data-yesterday-solar-skips="{{ stats['yesterday']['solar_skips'] }}"
-         data-yesterday-battery-skips="{{ stats['yesterday']['battery_skips'] }}"
-         data-yesterday-battery-overnext-skips="{{ stats['yesterday']['battery_overnext_skips'] }}"
+         data-yesterday-economic-skips="{{ stats['yesterday']['economic_skips'] }}"
+         data-yesterday-cheaper-cluster-skips="{{ stats['yesterday']['cheaper_cluster_skips'] }}"
          data-yesterday-battery-expensive-phase-skips="{{ stats['yesterday']['battery_expensive_phase_skips'] }}"
          data-yesterday-soc-target-skips="{{ stats['yesterday']['soc_target_skips'] }}"
          data-yesterday-negative-price-skips="{{ stats['yesterday']['negative_price_skips'] }}"
@@ -218,8 +219,8 @@
          data-week-loss="{{ stats['week']['loss_wh'] }}"
          data-week-imbalance="{{ stats['week']['imbalance_wh'] }}"
          data-week-solar-skips="{{ stats['week']['solar_skips'] }}"
-         data-week-battery-skips="{{ stats['week']['battery_skips'] }}"
-         data-week-battery-overnext-skips="{{ stats['week']['battery_overnext_skips'] }}"
+         data-week-economic-skips="{{ stats['week']['economic_skips'] }}"
+         data-week-cheaper-cluster-skips="{{ stats['week']['cheaper_cluster_skips'] }}"
          data-week-battery-expensive-phase-skips="{{ stats['week']['battery_expensive_phase_skips'] }}"
          data-week-soc-target-skips="{{ stats['week']['soc_target_skips'] }}"
          data-week-negative-price-skips="{{ stats['week']['negative_price_skips'] }}"
@@ -237,8 +238,8 @@
          data-month-loss="{{ stats['month']['loss_wh'] }}"
          data-month-imbalance="{{ stats['month']['imbalance_wh'] }}"
          data-month-solar-skips="{{ stats['month']['solar_skips'] }}"
-         data-month-battery-skips="{{ stats['month']['battery_skips'] }}"
-         data-month-battery-overnext-skips="{{ stats['month']['battery_overnext_skips'] }}"
+         data-month-economic-skips="{{ stats['month']['economic_skips'] }}"
+         data-month-cheaper-cluster-skips="{{ stats['month']['cheaper_cluster_skips'] }}"
          data-month-battery-expensive-phase-skips="{{ stats['month']['battery_expensive_phase_skips'] }}"
          data-month-soc-target-skips="{{ stats['month']['soc_target_skips'] }}"
          data-month-negative-price-skips="{{ stats['month']['negative_price_skips'] }}"
@@ -256,8 +257,8 @@
          data-year-loss="{{ stats['year']['loss_wh'] }}"
          data-year-imbalance="{{ stats['year']['imbalance_wh'] }}"
          data-year-solar-skips="{{ stats['year']['solar_skips'] }}"
-         data-year-battery-skips="{{ stats['year']['battery_skips'] }}"
-         data-year-battery-overnext-skips="{{ stats['year']['battery_overnext_skips'] }}"
+         data-year-economic-skips="{{ stats['year']['economic_skips'] }}"
+         data-year-cheaper-cluster-skips="{{ stats['year']['cheaper_cluster_skips'] }}"
          data-year-battery-expensive-phase-skips="{{ stats['year']['battery_expensive_phase_skips'] }}"
          data-year-soc-target-skips="{{ stats['year']['soc_target_skips'] }}"
          data-year-negative-price-skips="{{ stats['year']['negative_price_skips'] }}">
@@ -374,18 +375,18 @@
         </div>
 
         <div class="stats-tile skip"
-             title="How often the battery-range abort condition skipped a charge in this range.">
-            <div class="label">Battery Skips</div>
+             title="How often the economic marginal-price rule vetoed a charge in this range (the live economic abort).">
+            <div class="label">Economic Vetoes</div>
             <div class="value">
-                <span id="tile-battery-skips">{{ active['battery_skips'] }}</span>
+                <span id="tile-economic-skips">{{ active['economic_skips'] }}</span>
             </div>
         </div>
 
         <div class="stats-tile skip"
-             title="How often the look-ahead 'covers until OVERNEXT cheap cluster' abort skipped a charge in this range. Only fires when the battery alone is enough to bridge through the next cheap cluster AND the expensive phase that follows.">
-            <div class="label">Overnext Skips</div>
+             title="How often charging was skipped because a cheaper cluster is coming soon.">
+            <div class="label">Cheaper-Cluster Skips</div>
             <div class="value">
-                <span id="tile-battery-overnext-skips">{{ active['battery_overnext_skips'] }}</span>
+                <span id="tile-cheaper-cluster-skips">{{ active['cheaper_cluster_skips'] }}</span>
             </div>
         </div>
 
@@ -435,14 +436,14 @@
     % has_forecast = sf.get('today_wh') is not None
     <h3 class="stats-section-heading">Solar Forecast</h3>
     % if not has_forecast:
-        <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+        <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
             No solar forecast recorded yet. The forecast runs as part of the
             normal evaluation cycle when at least one PV panel is enabled in
             the configuration and at least one solar forecast provider is
             reachable.
-        </p>
+        </p></details>
     % else:
-        <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+        <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
             <b>Forecast Today</b> = the forecast captured by the active provider
             at its first run today (frozen for the day, falling back to the
             current live value if the morning capture failed).
@@ -452,7 +453,7 @@
             recent actual yield vs. the raw provider forecast, clipped to
             [0.2, 2.0]. SEUSS multiplies every raw provider number by this
             before showing it.
-        </p>
+        </p></details>
         <div class="stats-tile-grid">
             <div class="stats-tile"
                  title="Adjusted total-day PV yield prediction the active provider made on its first run today, frozen for the rest of the day. If today's morning capture failed, falls back to the current live forecast value. Compare with Measured Today as the day progresses to see how close the model came.">
@@ -573,7 +574,7 @@
         <thead>
             <tr>
                 <th>Metric</th>
-                <th>Today ({{ stats['today']['iso'] }})</th>
+                <th>Today so far ({{ stats['today']['iso'] }})</th>
                 <th>Yesterday ({{ stats['yesterday']['iso'] }})</th>
             </tr>
         </thead>
@@ -614,11 +615,6 @@
                 <td>{{ "{:.3f}".format(stats['yesterday']['cycles']) }}</td>
             </tr>
             <tr>
-                <td>RTE</td>
-                <td>{{ "--" if stats['today']['rte_pct'] < 0 else "{:.1f} %".format(stats['today']['rte_pct']) }}</td>
-                <td>{{ "--" if stats['yesterday']['rte_pct'] < 0 else "{:.1f} %".format(stats['yesterday']['rte_pct']) }}</td>
-            </tr>
-            <tr>
                 <td>Loss</td>
                 <td>{{ "{:.0f}".format(stats['today']['loss_wh']) }} Wh</td>
                 <td>{{ "{:.0f}".format(stats['yesterday']['loss_wh']) }} Wh</td>
@@ -634,14 +630,14 @@
                 <td>{{ stats['yesterday']['solar_skips'] }}</td>
             </tr>
             <tr>
-                <td>Battery-range skips</td>
-                <td>{{ stats['today']['battery_skips'] }}</td>
-                <td>{{ stats['yesterday']['battery_skips'] }}</td>
+                <td>Economic-veto skips</td>
+                <td>{{ stats['today']['economic_skips'] }}</td>
+                <td>{{ stats['yesterday']['economic_skips'] }}</td>
             </tr>
             <tr>
-                <td>Overnext-cluster skips</td>
-                <td>{{ stats['today']['battery_overnext_skips'] }}</td>
-                <td>{{ stats['yesterday']['battery_overnext_skips'] }}</td>
+                <td>Cheaper-cluster skips</td>
+                <td>{{ stats['today']['cheaper_cluster_skips'] }}</td>
+                <td>{{ stats['yesterday']['cheaper_cluster_skips'] }}</td>
             </tr>
             <tr>
                 <td>Expensive-phase skips</td>
@@ -672,14 +668,14 @@
             Show day totals instead
         </button>
     </h3>
-    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+    <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
         Continuous charge/discharge phases that ignore the midnight rollover.
         Better than per-day totals when a discharge spans two calendar days
         (e.g. evening to next afternoon). The current session is what's
         happening right now; below it, the last 7 days of finalised sessions.
         Brief reversals (PV blip during discharge) of less than 10 minutes are
         absorbed into the same session.
-    </p>
+    </p></details>
     % bs = stats.get('battery_sessions', {}) or {}
     % cur = bs.get('current') or {}
     % hist = bs.get('history') or []
@@ -765,7 +761,7 @@
     </div>
 
     <h3 class="stats-section-heading">Today's Hourly Energy Balance</h3>
-    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+    <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
         Per-hour breakdown of today's energy balance. <b>Loss</b> is non-negative
         (input − usable when positive), typical inverter / wiring loss should be
         a few percent of throughput. <b>Imbalance</b> is signed: a NEGATIVE value
@@ -773,7 +769,7 @@
         at a missing source or a sensor sign issue. Hours with no activity yet
         (loss = 0 and imbalance = 0) are hidden so the table only shows what's
         actually happened today.
-    </p>
+    </p></details>
     <table class="stats-compare">
         <thead>
             <tr>
@@ -815,11 +811,11 @@
                 <td>{{ stats['solar_skip_total'] }}</td>
             </tr>
             <tr>
-                <td>Battery-range skips total</td>
+                <td>Economic-veto skips total</td>
                 <td>{{ stats['battery_skip_total'] }}</td>
             </tr>
             <tr>
-                <td>Overnext-cluster skips total</td>
+                <td>Cheaper-cluster skips total</td>
                 <td>{{ stats['battery_overnext_skip_total'] }}</td>
             </tr>
             <tr>
@@ -837,14 +833,28 @@
         </tbody>
     </table>
 
+    <h3 class="stats-section-heading">Grid Demand (Peak)</h3>
+    <table class="stats-compare">
+        <tbody>
+            <tr><td>Month peak (15-min average)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('month_peak_w', 0) or 0) }} W</td></tr>
+            <tr><td>Hard limit</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('hard_limit_w', 0) or 0) }} W</td></tr>
+            <tr><td>Soft target (0 = off)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('charge_target_w', 0) or 0) }} W</td></tr>
+            <tr><td>Effective cap now</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('shaving_cap_w', stats['grid_demand'].get('hard_limit_w', 0)) or 0) }} W</td></tr>
+            <tr><td>Quarter average (running)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('quarter_avg_w', 0) or 0) }} W</td></tr>
+            <tr><td>Quarter remaining</td><td>{{ stats['grid_demand'].get('quarter_remaining_s', 0) or 0 }} s</td></tr>
+            <tr><td>Shaving armed</td><td>{{ 'yes' if stats['grid_demand'].get('shaving') else 'no' }}</td></tr>
+            <tr><td>Discharge gate open (demand)</td><td>{{ 'yes' if stats['grid_demand'].get('gate_open') else 'no' }}</td></tr>
+        </tbody>
+    </table>
+    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">Snapshot at page load. Live values: index-page Grid Demand panel / <code>/api/battery</code>.</p>
+
     <p class="stats-note">
         % if stats['history_days_available'] == 0:
             No completed days in history yet -- the Yesterday / 7 Days / Month / Year
             tabs will populate as SEUSS keeps running.
         % else:
             {{ stats['history_days_available'] }} day(s) of completed history
-            available. Charts (intraday curves and forecast vs. actual) will be
-            added in Part C.
+            available.
         % end
     </p>
 
@@ -896,14 +906,20 @@
                 // RTE -1 marker = invalid (discharge > charge), render as "--"
                 const rteRaw = parseFloat(get('rte'));
                 setText('tile-rte', (isNaN(rteRaw) || rteRaw < 0) ? '--' : rteRaw.toFixed(1));
+                const rteTile = document.getElementById('tile-rte');
+                if (rteTile) {
+                    const rteBox = rteTile.closest('.stats-tile');
+                    if (rteBox) rteBox.style.display =
+                        (range === 'today' || range === 'yesterday') ? 'none' : '';
+                }
                 setText('tile-loss', formatNum(get('loss'), 0));
                 // Imbalance: keep the explicit sign so users see + vs -.
                 const imb = parseFloat(get('imbalance')) || 0;
                 const imbEl = document.getElementById('tile-imbalance');
                 if (imbEl) imbEl.textContent = (imb >= 0 ? '+' : '') + imb.toFixed(0);
                 setText('tile-solar-skips', get('solar-skips') || '0');
-                setText('tile-battery-skips', get('battery-skips') || '0');
-                setText('tile-battery-overnext-skips', get('battery-overnext-skips') || '0');
+                setText('tile-economic-skips', get('economic-skips') || '0');
+                setText('tile-cheaper-cluster-skips', get('cheaper-cluster-skips') || '0');
                 setText('tile-battery-expensive-phase-skips', get('battery-expensive-phase-skips') || '0');
                 setText('tile-soc-target-skips', get('soc-target-skips') || '0');
                 setText('tile-negative-price-skips', get('negative-price-skips') || '0');
