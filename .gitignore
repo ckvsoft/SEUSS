@@ -24,3 +24,7 @@ test/
 docker-test/
 # Local Docker production instance data (config, status, logs)
 data/
+# Local agent/operational notes - never commit (device access details)
+AGENTS.md
+*handover*
+*HANDOVER*
