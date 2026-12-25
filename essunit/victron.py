@@ -135,6 +135,25 @@ class Victron(ESSUnit):
             # with the Venus >= 3.50 requirement.
             self.set_hands_off()
 
+    def get_max_discharge_power_register(self):
+        """Current SD setting MaxDischargePower (GX ESS 'Limit
+        inverter power'): -1 = unlimited/off, 0 = discharge blocked,
+        >0 = watt cap. None when no value has been received yet."""
+        try:
+            value = self._process_result(
+                self.subsribers.get('DisCharge', 'MaxDischargePower'))
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def get_max_discharge_power_config(self):
+        """The SEUSS-configured counterpart (ess_unit
+        max_discharge_power) the keeper guard heals a stale 0 to."""
+        try:
+            return float(self.max_discharge_power)
+        except (TypeError, ValueError):
+            return None
+
     def get_battery_current_voltage(self):
         try:
             currentvoltage = self._process_result(self.subsribers.get('Battery', 'Voltage'))
