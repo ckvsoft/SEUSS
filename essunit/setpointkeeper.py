@@ -195,6 +195,17 @@ class SetpointKeeper:
             f"N/{self.unit_id}/system/0/Ac/PvOnOutput/L{p}/Power"
             for p in (1, 2, 3)
         ]
+        self._battery_power_topic = (
+            f"N/{self.unit_id}/system/0/Dc/Battery/Power")
+        # HOLD integral bias (W): the keeper's house-PV estimate misses
+        # a roughly constant slice of the real net load (inverter
+        # self-consumption / AC-in-side flows the Ac/Consumption and
+        # PvOnOutput topics do not account for), so a plain
+        # house-PV target leaves the ESS loop discharging the pack
+        # ~100 W steadily in HOLD. The bias is learned from the
+        # battery-power feedback (RAM-only, no SD writes): raised
+        # while the pack discharges in HOLD until it idles near 0 W.
+        self._hold_bias_w = 0.0
         self._read_reply_topic = self._read_reply_topic_for(
             self.unit_id, self.device_type)
         # The persisted grid setpoint (a SETTING of the system/user):
@@ -475,7 +486,8 @@ class SetpointKeeper:
             elif mode == MODE_HOLD:
                 house = self._sum(self._consumption_topics, "consumption")
                 pv = self._sum(self._pv_topics, "pv")
-                target = max(0.0, house - pv)
+                self._update_hold_bias()
+                target = max(0.0, house - pv + self._hold_bias_w)
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
@@ -521,6 +533,26 @@ class SetpointKeeper:
         if cap == float("inf"):
             return base_w + power_w
         return base_w + min(power_w, max(0.0, cap - base_w))
+
+    def _update_hold_bias(self):
+        """Integral trim for HOLD: learn the constant gap between
+        the house-PV estimate and the ESS loop's real net load from
+        the battery-power feedback. Discharging in HOLD (negative
+        battery watts) raises the grid target, charging lowers it.
+        Slow (max 5 W per tick) so load steps cannot wind it up;
+        frozen when the battery value is stale/absent."""
+        with self._latest_lock:
+            value, ts = self._latest.get(
+                self._battery_power_topic, (None, 0.0))
+        if value is None or not ts or (time.time() - ts) > 90.0:
+            return
+        step = max(-50.0, min(50.0, -float(value))) * 0.1
+        new_bias = max(-150.0, min(300.0, self._hold_bias_w + step))
+        if abs(new_bias - self._hold_bias_w) >= 1.0:
+            self.logger.log.debug(
+                f"keeper: HOLD bias {self._hold_bias_w:.0f} -> "
+                f"{new_bias:.0f} W (battery {float(value):.0f} W).")
+        self._hold_bias_w = new_bias
 
     def _sum(self, topics, what):
         """Sum of the last known phase values. On staleness the last
@@ -579,7 +611,8 @@ class SetpointKeeper:
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         try:
             for topic in (self._consumption_topics + self._pv_topics
-                          + [self._neutral_topic, self._read_reply_topic]):
+                          + [self._neutral_topic, self._read_reply_topic,
+                             self._battery_power_topic]):
                 client.subscribe(topic)
         except Exception as e:
             self.logger.log.error(f"keeper on_connect failed: {e}")
