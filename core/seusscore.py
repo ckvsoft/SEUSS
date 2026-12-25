@@ -441,6 +441,10 @@ class SEUSS:
         conditions_instance.evaluate_conditions(condition_discharging_result, "discharging")
         conditions_instance.evaluate_conditions(condition_switching_result, "switching")
 
+        # Grid demand limiter first: its shaving/gate verdict feeds
+        # the discharge gate applied in _apply_discharge below.
+        self._apply_demand_control(essunit)
+
         self.control_charging(essunit, condition_charging_result)
         self.control_discharging(essunit, condition_discharging_result)
         self.control_switching(condition_switching_result, essunit=essunit)
@@ -461,10 +465,6 @@ class SEUSS:
         except Exception as e:
             self.logger.log.debug(
                 f"manual overlay guard refresh failed: {e}")
-
-        # Grid demand limiter (demand charge): push the current limit /
-        # charge cap / shaving permission into the setpoint keeper.
-        self._apply_demand_control(essunit)
 
         # Expose the current decision + battery state to the web layer
         # (/api/battery for external consumers like the thermostat).
@@ -643,6 +643,8 @@ class SEUSS:
                 "shaving_cap_w": _effective_cap,
                 "soft_shaving": bool(
                     shaving and 0 < _cap_state < _hard_state),
+                "gate_open": bool(
+                    getattr(self, "_demand_gate_open", False)),
             }
             # Measured demand (running quarter average, monthly peak)
             # from the powerconsumption tracker.
@@ -852,6 +854,7 @@ class SEUSS:
         lock covers only the Victron charge/discharge writers (and the
         manual overlay at -1 deactivates itself).
         """
+        self._demand_gate_open = False
         if essunit is None or not hasattr(essunit, "set_demand_control"):
             return
         enabled = bool(getattr(self.config, "grid_tariff_enabled", False))
@@ -930,6 +933,22 @@ class SEUSS:
             from core.griddemand import effective_shaving_cap_w
             shaving_cap_w = effective_shaving_cap_w(
                 hard, target, True, soc, soft_floor, month_peak_w)
+        # SD discharge-gate demand: peak shaving needs the pack
+        # physically allowed to discharge. Open the gate only when
+        # shaving is armed (SOC above floor) AND the running 15-min
+        # block average already heads for the limit (>70% of hard) —
+        # normal quarters stay gate-closed so HOLD cannot drain the
+        # pack through the estimator gap. Unknown data -> closed.
+        if shaving and hard > 0.0:
+            try:
+                pc = self.power_consumption_manager.get_instance()
+                tracker = getattr(pc, "grid_demand", None)
+                if tracker is not None:
+                    q_avg = float(
+                        tracker.get_status().get("quarter_avg_w") or 0.0)
+                    self._demand_gate_open = q_avg > 0.7 * hard
+            except Exception:
+                self._demand_gate_open = False
         try:
             essunit.set_demand_control(hard, target, shaving, shaving_cap_w)
         except Exception as e:
@@ -954,6 +973,17 @@ class SEUSS:
             )
             return
         essunit.set_discharge(state)
+        # Physical SD gate: open for planned discharge OR when peak
+        # shaving needs the pack (running quarter average heading
+        # for the demand limit, computed in _apply_demand_control).
+        if hasattr(essunit, "set_discharge_gate"):
+            try:
+                essunit.set_discharge_gate(
+                    str(state).lower() == "on"
+                    or bool(getattr(self, "_demand_gate_open", False)))
+            except Exception as e:
+                self.logger.log.debug(
+                    f"discharge gate failed: {e}")
 
     def _apply_active_soc_limit(self, essunit, value):
         if essunit is None:

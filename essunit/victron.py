@@ -481,43 +481,11 @@ class Victron(ESSUnit):
                     "set_discharge deferred: hub4 probe pending")
                 return
             if hub4:
-                # Discharge grant via setpoint (FREE/HOLD) PLUS the
-                # proven SD gate (restored 2026-12-25): RAM-only HOLD
-                # left the pack steadily discharging ~100 W (a third
-                # of the house load) because the keeper's house-PV
-                # estimate misses AC-in-side flows/losses the ESS
-                # loop then covers from the pack. Edge-triggered:
-                # write only on deviation (OFF -> 0 W block,
-                # ON -> the configured user value verbatim).
+                # Keeper discharge grant only (FREE/HOLD setpoint
+                # modes). The physical SD gate lives in
+                # set_discharge_gate() so the caller can OR it with
+                # peak-shaving demand without double writes.
                 self._keeper().set_discharge(status_enum == ESSStatus.ON)
-                # SD gate proven on VE.Bus hub4 only; Multi RS keeps
-                # the keeper-only path (no SD write there).
-                if str(getattr(self, "device_type", "vebus") or "vebus"
-                       ).strip().lower() == "vebus":
-                    subsribers = getattr(self, "subsribers", None)
-                    if subsribers is not None:
-                        desired = (
-                            getattr(self, "max_discharge_power", -1)
-                            if status_enum == ESSStatus.ON else 0)
-                        try:
-                            desired_f = float(desired)
-                        except (TypeError, ValueError):
-                            desired_f = -1.0
-                        current = self._process_result(
-                            subsribers.get(
-                                'DisCharge', 'MaxDischargePower'))
-                        try:
-                            current_f = float(current)
-                        except (TypeError, ValueError):
-                            current_f = None
-                        if current_f != desired_f:
-                            self.logger.log.info(
-                                f"{getattr(self, '_name', 'Victron')} SD "
-                                f"discharge gate -> {desired} W "
-                                f"(was {current}).")
-                            self._publish(
-                                f"/{self.unit_id}/settings/0/Settings/CGwacs/"
-                                f"MaxDischargePower", desired)
                 return
             self.logger.log.error(
                 "set_discharge: hub4 ESS control not available -- "
@@ -525,6 +493,52 @@ class Victron(ESSUnit):
                 "classic SD fallback write performed.")
 
         except (TypeError, ValueError) as e:
+            self.logger.log.error(f"Error: {e}")
+
+    def set_discharge_gate(self, open_wanted):
+        """Physical SD discharge gate (MaxDischargePower), VE.Bus only.
+
+        Restored 2026-12-25: RAM-only HOLD left the pack steadily
+        discharging ~100 W because the keeper's house-PV estimate
+        misses AC-in-side flows/losses the ESS loop then covers from
+        the pack. The caller ORs the economic discharge grant with
+        peak-shaving demand, so the gate opens for planned discharge
+        or when a 15-min block average heads for the demand limit.
+        Edge-triggered: write only on deviation (closed -> 0 W block,
+        open -> configured user value verbatim). Multi RS keeps the
+        keeper-only path (gate unproven there); probe-pending defers
+        like the other writers."""
+        if self._observation_blocked("set discharge gate"):
+            return
+        if str(getattr(self, "device_type", "vebus") or "vebus"
+               ).strip().lower() != "vebus":
+            return
+        try:
+            if self._hub4_decision() is not True:
+                return
+            subsribers = getattr(self, "subsribers", None)
+            if subsribers is None:
+                return
+            desired = (getattr(self, "max_discharge_power", -1)
+                       if open_wanted else 0)
+            try:
+                desired_f = float(desired)
+            except (TypeError, ValueError):
+                desired_f = -1.0
+            current = self._process_result(
+                subsribers.get('DisCharge', 'MaxDischargePower'))
+            try:
+                current_f = float(current)
+            except (TypeError, ValueError):
+                current_f = None
+            if current_f != desired_f:
+                self.logger.log.info(
+                    f"{getattr(self, '_name', 'Victron')} SD "
+                    f"discharge gate -> {desired} W (was {current}).")
+                self._publish(
+                    f"/{self.unit_id}/settings/0/Settings/CGwacs/"
+                    f"MaxDischargePower", desired)
+        except Exception as e:
             self.logger.log.error(f"Error: {e}")
 
     def set_charge(self, status):
