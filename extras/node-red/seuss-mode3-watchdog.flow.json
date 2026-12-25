@@ -40,7 +40,7 @@
         "topic": "R/d83add7fec91/keepalive",
         "qos": "0",
         "datatype": "utf8",
-        "mqtt": "wdbrk000000000000001",
+        "broker": "wdbrk000000000000001",
         "x": 140,
         "y": 80,
         "wires": [["wdhbfn00000000000001"]]
@@ -65,7 +65,7 @@
         "topic": "N/d83add7fec91/settings/0/Settings/CGwacs/Hub4Mode",
         "qos": "0",
         "datatype": "utf8",
-        "mqtt": "wdbrk000000000000001",
+        "broker": "wdbrk000000000000001",
         "x": 140,
         "y": 160,
         "wires": [["wdmodefn00000000000001"]]
@@ -118,7 +118,7 @@
         "topic": "",
         "qos": "",
         "retain": "",
-        "mqtt": "wdbrk000000000000001",
+        "broker": "wdbrk000000000000001",
         "x": 620,
         "y": 240,
         "wires": []
