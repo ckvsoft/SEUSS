@@ -197,6 +197,11 @@ class SetpointKeeper:
         ]
         self._battery_power_topic = (
             f"N/{self.unit_id}/system/0/Dc/Battery/Power")
+        self._grid_topics = [
+            f"N/{self.unit_id}/system/0/Ac/Grid/L{p}/Power"
+            for p in (1, 2, 3)
+        ]
+        self._hold_sp_ema = None
         # HOLD integral bias (W): the keeper's house-PV estimate misses
         # a roughly constant slice of the real net load (inverter
         # self-consumption / AC-in-side flows the Ac/Consumption and
@@ -486,8 +491,7 @@ class SetpointKeeper:
             elif mode == MODE_HOLD:
                 house = self._sum(self._consumption_topics, "consumption")
                 pv = self._sum(self._pv_topics, "pv")
-                self._update_hold_bias()
-                target = max(0.0, house - pv + self._hold_bias_w)
+                target = self._hold_target(house, pv)
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
@@ -533,6 +537,43 @@ class SetpointKeeper:
         if cap == float("inf"):
             return base_w + power_w
         return base_w + min(power_w, max(0.0, cap - base_w))
+
+    def _hold_target(self, house_w, pv_w):
+        """HOLD grid target that leaves the pack idle.
+
+        Preferred estimate: net load = grid-meter import minus
+        battery power (negative = discharging adds to the load the
+        grid must serve). Measured at the same meter the ESS loop
+        regulates to, this includes AC-in-side consumers, total PV
+        and conversion losses — the slices the house-PV estimate
+        misses (live gap ~100 W at ~350 W house load, i.e. the pack
+        steadily discharged a third of the consumption in HOLD).
+        EMA-smoothed (alpha 0.3/tick) against meter jitter. Falls
+        back to house-PV plus the slow integral bias when grid or
+        battery values are stale/absent."""
+        now = time.time()
+        with self._latest_lock:
+            grid_vals = []
+            grid_fresh = True
+            for t in self._grid_topics:
+                v, ts = self._latest.get(t, (None, 0.0))
+                if v is None or not ts or (now - ts) > 90.0:
+                    grid_fresh = False
+                    break
+                grid_vals.append(float(v))
+            batt_v, batt_ts = self._latest.get(
+                self._battery_power_topic, (None, 0.0))
+        if (grid_fresh and batt_v is not None and batt_ts
+                and (now - batt_ts) <= 90.0):
+            net_w = sum(grid_vals) - float(batt_v)
+            if self._hold_sp_ema is None:
+                self._hold_sp_ema = net_w
+            else:
+                self._hold_sp_ema = (
+                    0.7 * self._hold_sp_ema + 0.3 * net_w)
+            return max(0.0, self._hold_sp_ema)
+        self._update_hold_bias()
+        return max(0.0, house_w - pv_w + self._hold_bias_w)
 
     def _update_hold_bias(self):
         """Integral trim for HOLD: learn the constant gap between
@@ -613,6 +654,7 @@ class SetpointKeeper:
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         try:
             for topic in (self._consumption_topics + self._pv_topics
+                          + self._grid_topics
                           + [self._neutral_topic, self._read_reply_topic,
                              self._battery_power_topic]):
                 client.subscribe(topic)
