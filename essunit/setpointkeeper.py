@@ -104,26 +104,40 @@ MANUAL_OFF = -1.0
 _FRESH_WINDOW_S = 120.0  # freshness window for load/pv
 
 
-def get_keeper(mqtt_config, unit_id, max_discharge_power, logger=None):
-    """Process singleton per unit_id; the thread starts once and
-    lives for the process lifetime (essunit instances die per cycle)."""
-    key = str(unit_id)
+def _normalize_device_type(device_type):
+    dt = str(device_type or "vebus").strip().lower()
+    return dt if dt in ("vebus", "multi_rs") else "vebus"
+
+
+def get_keeper(mqtt_config, unit_id, max_discharge_power, logger=None,
+               device_type="vebus"):
+    """Process singleton per (unit_id, device_type); the thread starts
+    once and lives for the process lifetime (essunit instances die
+    per cycle)."""
+    device_type = _normalize_device_type(device_type)
+    key = f"{unit_id}:{device_type}"
     with _REGISTRY_LOCK:
         keeper = _KEEPERS.get(key)
         if keeper is None:
             keeper = SetpointKeeper(
-                mqtt_config, unit_id, max_discharge_power, logger)
+                mqtt_config, unit_id, max_discharge_power, logger,
+                device_type=device_type)
             _KEEPERS[key] = keeper
         return keeper
 
 
-def peek_keeper(unit_id):
+def peek_keeper(unit_id, device_type="vebus"):
     """Return the existing keeper for unit_id WITHOUT creating one
     (or None). Read-only getters and the observation hands-off path use
     this so they never spawn a keeper/thread -- in observation mode no
     keeper must exist at all."""
+    device_type = _normalize_device_type(device_type)
     with _REGISTRY_LOCK:
-        return _KEEPERS.get(str(unit_id))
+        keeper = _KEEPERS.get(f"{unit_id}:{device_type}")
+        if keeper is None:
+            # Legacy plain-unit_id registration (pre-device_type).
+            keeper = _KEEPERS.get(str(unit_id))
+        return keeper
 
 
 class SetpointKeeper:
@@ -134,11 +148,34 @@ class SetpointKeeper:
     DAY_REG_PATH = "/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day"
     DISCHARGE_REG_PATH = "/settings/0/Settings/CGwacs/MaxDischargePower"
 
+    @staticmethod
+    def _write_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            return f"W/{unit_id}/acsystem/0/Ess/AcPowerSetpoint"
+        return f"W/{unit_id}/hub4/0/Overrides/Setpoint"
+
+    @staticmethod
+    def _read_reply_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            return f"N/{unit_id}/acsystem/0/Ess/AcPowerSetpoint"
+        return f"N/{unit_id}/hub4/0/Overrides/Setpoint"
+
+    @staticmethod
+    def _neutral_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            # The RS Ess setpoint itself is the persisted/runtime
+            # value FREE mirrors back (its readback topic).
+            return SetpointKeeper._read_reply_topic_for(
+                unit_id, device_type)
+        return (f"N/{unit_id}/settings/0/Settings/CGwacs/"
+                f"AcPowerSetPoint")
+
     def __init__(self, mqtt_config, unit_id, max_discharge_power,
-                 logger=None):
+                 logger=None, device_type="vebus"):
         self.logger = logger or CustomLogger()
         self.mqtt_config = dict(mqtt_config or {})
         self.unit_id = unit_id
+        self.device_type = _normalize_device_type(device_type)
         self.max_discharge_power = max_discharge_power
 
         try:
@@ -149,7 +186,8 @@ class SetpointKeeper:
             refresh = float(self.REFRESH_DEFAULT_S)
         self.refresh_s = max(5.0, refresh)
 
-        self._write_topic = f"W/{self.unit_id}/hub4/0/Overrides/Setpoint"
+        self._write_topic = self._write_topic_for(
+            self.unit_id, self.device_type)
         self._keepalive_topic = f"R/{self.unit_id}/keepalive"
 
         # Reads/writes for the two SD settings (only for the
@@ -170,11 +208,12 @@ class SetpointKeeper:
             f"N/{self.unit_id}/system/0/Ac/PvOnOutput/L{p}/Power"
             for p in (1, 2, 3)
         ]
-        self._read_reply_topic = f"N/{self.unit_id}/hub4/0/Overrides/Setpoint"
+        self._read_reply_topic = self._read_reply_topic_for(
+            self.unit_id, self.device_type)
         # The persisted grid setpoint (a SETTING of the system/user):
         # FREE mirrors it instead of imposing anything of its own.
-        self._neutral_topic = (
-            f"N/{self.unit_id}/settings/0/Settings/CGwacs/AcPowerSetPoint")
+        self._neutral_topic = self._neutral_topic_for(
+            self.unit_id, self.device_type)
 
         self._client = None
         self._client_lock = threading.Lock()
@@ -557,7 +596,8 @@ class SetpointKeeper:
             for topic in (self._consumption_topics + self._pv_topics
                           + [self._neutral_topic, self._read_reply_topic]):
                 client.subscribe(topic)
-            self._apply_guards(client)
+            if self.device_type == "vebus":
+                self._apply_guards(client)
         except Exception as e:
             self.logger.log.error(f"keeper on_connect failed: {e}")
 

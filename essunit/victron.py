@@ -56,11 +56,9 @@ class Victron(ESSUnit):
         # the live config in handle_config_update, so an editor
         # toggle takes effect without a restart.
         self.only_observation = bool(kwargs.get("only_observation", False))
-        # Device family: "vebus" (MultiPlus/Quattro hub4 control,
-        # implemented) or "multi_rs" (Multi RS Solar / RS via
-        # com.victronenergy.acsystem -- control paths differ and are
-        # NOT implemented yet; setters refuse loudly instead of
-        # writing VE.Bus registers at an RS5500/6000).
+        # Device family: "vebus" (MultiPlus/Quattro hub4 keeper) or
+        # "multi_rs" (Multi RS Solar / RS via the acsystem Ess
+        # setpoint -- same keeper logic, different write topic).
         _dt = str(kwargs.get("device_type", "vebus")).strip().lower()
         self.device_type = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         self.mqtt_port = 1883
@@ -289,27 +287,12 @@ class Victron(ESSUnit):
             return True
         return False
 
-    def _rs_control_unsupported(self, action):
-        """
-        True (and logged as error) for device_type=multi_rs: the RS
-        family is controlled via com.victronenergy.acsystem paths
-        (/Ess/AcPowerSetpoint etc.), not the VE.Bus hub4 keeper.
-        Until an RS keeper exists, refuse control writes loudly
-        instead of sending VE.Bus registers at an RS unit.
-        """
-        if getattr(self, "device_type", "vebus") == "multi_rs":
-            self.logger.log.error(
-                f"{self._name}: device_type=multi_rs ({action}) -- "
-                "RS control paths are not implemented yet; "
-                "no write performed.")
-            return True
-        return False
-
     def _keeper(self):
         """Process singleton (essunit objects are rebuilt per cycle)."""
         return get_keeper(
             self.mqtt_config, self.unit_id, self.max_discharge_power,
-            logger=self.logger)
+            logger=self.logger,
+            device_type=getattr(self, "device_type", "vebus"))
 
     def _keeper_charge_power_w(self):
         """
@@ -334,39 +317,37 @@ class Victron(ESSUnit):
         setpoint path only: the classic register backend has no such
         channel. Returns True when the command reached the keeper.
         """
-        if self._rs_control_unsupported("manual feed-in"):
-            return False
-        if self.hub4_available():
+        if self._hub4_decision():
             self._keeper().set_manual_feedin(watts)
             return True
         self.logger.log.warning(
-            "Manual grid overlay needs the hub4 setpoint path "
-            "(firmware without hub4 or classic backend).")
+            "Manual grid overlay needs the ESS setpoint path "
+            "(hub4 keeper on VE.Bus, acsystem Ess on Multi RS).")
         return False
 
     def get_manual_feedin(self):
         """(active, watts) of the manual grid feed-in. Read-only: this
         must NEVER create a keeper (an observation run would otherwise
         spawn one that sits in HOLD and publishes a grid setpoint)."""
-        if self.hub4_available():
-            keeper = peek_keeper(self.unit_id)
-            if keeper is not None:
-                try:
-                    return keeper.get_manual_feedin()
-                except Exception:
-                    pass
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                return keeper.get_manual_feedin()
+            except Exception:
+                pass
         return (False, 0.0)
 
     def update_manual_guard(self, allowed, reason=""):
         """Cycle-side guard refresh for an active manual feed-in.
         Read-only: only touches an already existing keeper."""
-        if self.hub4_available():
-            keeper = peek_keeper(self.unit_id)
-            if keeper is not None:
-                try:
-                    keeper.update_manual_guard(allowed, reason)
-                except Exception:
-                    pass
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                keeper.update_manual_guard(allowed, reason)
+            except Exception:
+                pass
 
     def set_hands_off(self):
         """
@@ -374,7 +355,7 @@ class Victron(ESSUnit):
         existing keeper. Uses peek -- it does NOT create a keeper, so a
         pure observation run never spawns one/thread and never writes.
         """
-        keeper = peek_keeper(self.unit_id)
+        keeper = peek_keeper(self.unit_id, getattr(self, "device_type", "vebus"))
         if keeper is not None:
             keeper.set_hands_off()
 
@@ -396,9 +377,7 @@ class Victron(ESSUnit):
             # setpoint regulation and remains allowed (see
             # _observation_blocked scope note).
             return True
-        if self._rs_control_unsupported("demand control"):
-            return False
-        if self.hub4_available():
+        if self._hub4_decision():
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w)
             return True
@@ -407,14 +386,27 @@ class Victron(ESSUnit):
     def get_demand_control(self):
         """(hard_limit_w, charge_target_w, shaving, shaving_cap_w) from
         the keeper. Read-only: never creates a keeper."""
-        if self.hub4_available():
-            keeper = peek_keeper(self.unit_id)
-            if keeper is not None:
-                try:
-                    return keeper.get_demand_control()
-                except Exception:
-                    pass
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                return keeper.get_demand_control()
+            except Exception:
+                pass
         return (0.0, 0.0, False, 0.0)
+
+    def _rs_probe_available(self):
+        """One-shot read of the acsystem Ess setpoint path: True when
+        the RS aggregate service answers with a value."""
+        try:
+            with MqttClient(self.mqtt_config) as mqtt:
+                result = MqttResult()
+                rc = mqtt.subscribe(
+                    result,
+                    f"N/{self.unit_id}/acsystem/0/Ess/AcPowerSetpoint")
+                return rc == 0 and result.result is not None
+        except Exception:
+            return False
 
     def _hub4_decision(self, timeout_s=3.0):
         """
@@ -435,6 +427,14 @@ class Victron(ESSUnit):
             return bool(known)
         if time.time() < getattr(self, "_hub4_probe_after", 0.0):
             return None
+        if getattr(self, "device_type", "vebus") == "multi_rs":
+            # RS family: probe the acsystem aggregate service's Ess
+            # setpoint path instead of the VE.Bus hub4 ProductName.
+            if self._rs_probe_available():
+                self._hub4_available = True
+                return True
+            self._hub4_probe_after = time.time() + 30.0
+            return None
         deadline = time.time() + timeout_s
         while time.time() < deadline:
             try:
@@ -451,8 +451,6 @@ class Victron(ESSUnit):
 
     def set_discharge(self, status):
         if self._observation_blocked("set discharge"):
-            return
-        if self._rs_control_unsupported("set discharge"):
             return
         try:
             status_enum = ESSStatus(status.lower())
@@ -477,8 +475,6 @@ class Victron(ESSUnit):
 
     def set_charge(self, status):
         if self._observation_blocked("set charge"):
-            return
-        if self._rs_control_unsupported("set charge"):
             return
         try:
             status_enum = ESSStatus(status.lower())
