@@ -48,7 +48,6 @@ class Victron(ESSUnit):
         self.ip_address = kwargs.get("ip_address", "venus.local")
         self.user = kwargs.get("user", "")
         self.password = kwargs.get("password", "")
-        self.max_discharge_power = kwargs.get("max_discharge_power", -1)
         # Observation runs (e.g. SEUSS in Docker against a foreign
         # live system) must be unable to write ANY register: every
         # setter, the keeper bridge and the low-level publish
@@ -143,14 +142,6 @@ class Victron(ESSUnit):
             value = self._process_result(
                 self.subsribers.get('DisCharge', 'MaxDischargePower'))
             return float(value) if value is not None else None
-        except (TypeError, ValueError):
-            return None
-
-    def get_max_discharge_power_config(self):
-        """The SEUSS-configured counterpart (ess_unit
-        max_discharge_power) the keeper guard heals a stale 0 to."""
-        try:
-            return float(self.max_discharge_power)
         except (TypeError, ValueError):
             return None
 
@@ -309,7 +300,7 @@ class Victron(ESSUnit):
     def _keeper(self):
         """Process singleton (essunit objects are rebuilt per cycle)."""
         return get_keeper(
-            self.mqtt_config, self.unit_id, self.max_discharge_power,
+            self.mqtt_config, self.unit_id,
             logger=self.logger,
             device_type=getattr(self, "device_type", "vebus"))
 
