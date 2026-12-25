@@ -179,9 +179,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 fieldset.appendChild(legend);
 
                 for (var fieldKey in currentItem) {
-                    // Legacy SD-era knob, removed: the discharge limit
-                    // is a GX ESS setting SEUSS only displays now.
-                    if (fieldKey === 'max_discharge_power') continue;
                     if (fieldKey !== 'name') {
                         var label = document.createElement('label');
                         label.setAttribute('for', selectedSection + ':' + currentItem.name + ':' + fieldKey);

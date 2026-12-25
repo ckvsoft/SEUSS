@@ -403,14 +403,18 @@
                             if (v === null || v === undefined) return '-';
                             return v < 0 ? 'off' : Math.round(v) + ' W';
                         };
-                        maxDischarge.textContent = 'Inverter limit (GX): ' +
-                            fmtLimit(d.max_discharge_power_register);
+                        maxDischarge.textContent = 'Inverter limit (GX/SEUSS): ' +
+                            fmtLimit(d.max_discharge_power_register) + ' / ' +
+                            fmtLimit(d.max_discharge_power_config);
                         maxDischarge.title =
-                            'GX ESS setting "Limit inverter power" '
-                            + '(register MaxDischargePower: -1 = off/unlimited, '
-                            + '0 = discharge blocked, >0 = watt cap). '
-                            + 'SEUSS only reads this value; adjust it in '
-                            + 'the GX ESS settings, not in SEUSS.';
+                            'SD register MaxDischargePower (GX ESS "Limit '
+                            + 'inverter power"): -1 = off/unlimited, '
+                            + '0 = discharge blocked, >0 = watt cap. '
+                            + 'SEUSS uses it as the discharge gate: writes 0 '
+                            + 'while discharge is off and restores the '
+                            + 'SEUSS config value (ess_unit '
+                            + 'max_discharge_power, shown after the slash) '
+                            + 'when discharge is granted.';
                     }
                     if (!panel) return;
                     var gd = d && d.grid_demand;
