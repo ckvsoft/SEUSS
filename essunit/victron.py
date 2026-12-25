@@ -29,6 +29,7 @@ import json
 import os
 import socket
 import sys
+import time
 from typing import Tuple
 
 from core.log import CustomLogger
@@ -405,12 +406,50 @@ class Victron(ESSUnit):
                     pass
         return (0.0, 0.0, False, 0.0)
 
+    def _hub4_decision(self, timeout_s=3.0):
+        """
+        Tri-state hub4 probe for the charge/discharge writers:
+        True (hub4 present), False (definitively old firmware --
+        only from a previously completed probe) or None (still
+        unknown after waiting). The writers must NOT fall back to
+        classic SD writes while the probe is merely slow: at
+        startup that race wrote MaxDischargePower=0 into the SD
+        register (discharge blocked forever, guard heal aside) on
+        hub4 systems whose ProductName reply simply had not landed
+        yet. Unknown -> defer this cycle, decide next cycle.
+        A still-unknown result is cached for 30 s so old-firmware
+        systems do not pay the wait on every setter call.
+        """
+        known = getattr(self, "_hub4_available", None)
+        if known is not None:
+            return bool(known)
+        if time.time() < getattr(self, "_hub4_probe_after", 0.0):
+            return None
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            try:
+                name = self._process_result(
+                    self.subsribers.get('Hub4', 'ProductName'))
+            except (TypeError, ValueError):
+                name = None
+            if name is not None:
+                self._hub4_available = True
+                return True
+            time.sleep(0.1)
+        self._hub4_probe_after = time.time() + 30.0
+        return None
+
     def set_discharge(self, status):
         if self._observation_blocked("set discharge"):
             return
         try:
             status_enum = ESSStatus(status.lower())
-            if self.hub4_available():
+            hub4 = self._hub4_decision()
+            if hub4 is None:
+                self.logger.log.debug(
+                    "set_discharge deferred: hub4 probe pending")
+                return
+            if hub4:
                 # Discharge grant via setpoint (FREE/HOLD); the SD
                 # setting gets a one-time heal in the guard, never a
                 # toggle from here.
@@ -432,8 +471,13 @@ class Victron(ESSUnit):
             return
         try:
             status_enum = ESSStatus(status.lower())
+            hub4 = self._hub4_decision()
+            if hub4 is None:
+                self.logger.log.debug(
+                    "set_charge deferred: hub4 probe pending")
+                return
             if status_enum == ESSStatus.ON:
-                if self.hub4_available():
+                if hub4:
                     self._keeper().set_charge(True, self._keeper_charge_power_w())
                 else:
                     value = self._process_result(
@@ -444,7 +488,7 @@ class Victron(ESSUnit):
                         f"/{self.unit_id}/settings/0/Settings/CGwacs/"
                         "BatteryLife/Schedule/Charge/0/Day", 7)
             elif status_enum == ESSStatus.OFF:
-                if self.hub4_available():
+                if hub4:
                     self._keeper().set_charge(False)
                 else:
                     value = self._process_result(
