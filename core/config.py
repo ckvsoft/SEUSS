@@ -345,6 +345,7 @@ class Config(Singleton):
                 "ip_address": "venus.local",
                 "user": "",
                 "password": "",
+                "max_discharge_power": -1,
                 "only_observation": False,
                 "enabled": False
             }

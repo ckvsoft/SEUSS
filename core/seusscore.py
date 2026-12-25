@@ -673,6 +673,11 @@ class SEUSS:
                 if essunit is not None and hasattr(
                     essunit, "get_max_discharge_power_register")
                 else None),
+            "max_discharge_power_config": (
+                essunit.get_max_discharge_power_config()
+                if essunit is not None and hasattr(
+                    essunit, "get_max_discharge_power_config")
+                else None),
             "charging_strategy": getattr(self.config, "charging_strategy", "cap"),
             "current_price": self.items.get_current_price(True),
             "economic": economic,

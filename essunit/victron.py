@@ -48,6 +48,9 @@ class Victron(ESSUnit):
         self.ip_address = kwargs.get("ip_address", "venus.local")
         self.user = kwargs.get("user", "")
         self.password = kwargs.get("password", "")
+        # Discharge gate value (SD MaxDischargePower) restored when
+        # discharge is granted; -1 = unlimited (GUI "AUS").
+        self.max_discharge_power = kwargs.get("max_discharge_power", -1)
         # Observation runs (e.g. SEUSS in Docker against a foreign
         # live system) must be unable to write ANY register: every
         # setter, the keeper bridge and the low-level publish
@@ -133,6 +136,14 @@ class Victron(ESSUnit):
             # untouched. The classic SD-toggle backend was removed
             # with the Venus >= 3.50 requirement.
             self.set_hands_off()
+
+    def get_max_discharge_power_config(self):
+        """The configured restore value for the SD discharge gate
+        (ess_unit max_discharge_power; -1 = unlimited)."""
+        try:
+            return float(self.max_discharge_power)
+        except (TypeError, ValueError):
+            return None
 
     def get_max_discharge_power_register(self):
         """Current SD setting MaxDischargePower (GX ESS 'Limit
@@ -470,10 +481,39 @@ class Victron(ESSUnit):
                     "set_discharge deferred: hub4 probe pending")
                 return
             if hub4:
-                # Discharge grant via setpoint (FREE/HOLD); the SD
-                # setting gets a one-time heal in the guard, never a
-                # toggle from here.
+                # Discharge grant via setpoint (FREE/HOLD) PLUS the
+                # proven SD gate (restored 2026-12-25): RAM-only HOLD
+                # left the pack steadily discharging ~100 W (a third
+                # of the house load) because the keeper's house-PV
+                # estimate misses AC-in-side flows/losses the ESS
+                # loop then covers from the pack. Edge-triggered:
+                # write only on deviation (OFF -> 0 W block,
+                # ON -> the configured user value verbatim).
                 self._keeper().set_discharge(status_enum == ESSStatus.ON)
+                # SD gate proven on VE.Bus hub4 only; Multi RS keeps
+                # the keeper-only path (no SD write there).
+                if str(getattr(self, "device_type", "vebus") or "vebus"
+                       ).strip().lower() == "vebus":
+                    subsribers = getattr(self, "subsribers", None)
+                    if subsribers is not None:
+                        desired = (
+                            getattr(self, "max_discharge_power", -1)
+                            if status_enum == ESSStatus.ON else 0)
+                        try:
+                            desired_f = float(desired)
+                        except (TypeError, ValueError):
+                            desired_f = -1.0
+                        current = self._process_result(
+                            subsribers.get(
+                                'DisCharge', 'MaxDischargePower'))
+                        try:
+                            current_f = float(current)
+                        except (TypeError, ValueError):
+                            current_f = None
+                        if current_f != desired_f:
+                            self._publish(
+                                f"/{self.unit_id}/settings/0/Settings/CGwacs/"
+                                f"MaxDischargePower", desired)
                 return
             self.logger.log.error(
                 "set_discharge: hub4 ESS control not available -- "
