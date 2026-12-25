@@ -130,6 +130,11 @@ class Config(Singleton):
         # resume/trip oscillation at the boundary (5-min grid-charge
         # bursts). 0 restores the old zero-width band.
         "soc_target_resume_gap_percent": 2.0,
+        # Trip tolerance below the SOC target: the abort trips at
+        # (target - tolerance), e.g. 84 % for an 85 % target at the
+        # default 1.0. Set 0 to charge right up to the target; the
+        # resume gap above still prevents trip/resume oscillation.
+        "soc_target_tolerance_percent": 1.0,
         # New: skip charging the current quarter when at least one
         # upcoming quarter is priced below zero AND the battery will
         # have enough headroom to absorb it (current free Wh +
@@ -522,6 +527,7 @@ class Config(Singleton):
             self.solar_adj_ewma_alpha = 0.3
             self.cheaper_cluster_min_reserve_hours = 2.0
             self.soc_target_resume_gap_percent = 2.0
+            self.soc_target_tolerance_percent = 1.0
             self.feedin_max_w = 5000.0
             self.feedin_min_soc_percent = 25.0
             self.solar_adj_min_theoretical_wh = 1000.0
@@ -701,6 +707,7 @@ class Config(Singleton):
             # SOC-target hysteresis gap (see template comment). Kept
             # float-typed like the other strategy tunables.
             ("soc_target_resume_gap_percent", 2.0),
+            ("soc_target_tolerance_percent", 1.0),
             # Setpoint-Keeper refresh cadence (seconds), clamped to
             # [5, 120] below.
             ("setpoint_refresh_seconds", 30),

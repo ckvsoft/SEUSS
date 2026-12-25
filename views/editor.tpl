@@ -39,6 +39,7 @@
                     "round_trip_efficiency_source",
                     "battery_wear_cost_ct_per_kwh",
                     "soc_target_resume_gap_percent",
+                    "soc_target_tolerance_percent",
                 ]
                 # Grid tariff (Austria, from ~2027): the demand-charge
                 # limiter + the SNAP/WiNAP grid-fee windows. Short
@@ -85,6 +86,7 @@
                     "battery_wear_cost_ct_per_kwh": "Battery wear cost (ct/kWh)",
                     "economic_simulation_shadow": "Simulation shadow comparison (log only)",
                     "soc_target_resume_gap_percent": "SOC-target resume gap (%)",
+                    "soc_target_tolerance_percent": "SOC-target tolerance (%)",
                     # Control
                     "setpoint_refresh_seconds": "Setpoint refresh (s)",
                     "feedin_max_w": "Feed-in slider max (W)",

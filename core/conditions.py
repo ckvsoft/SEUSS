@@ -836,6 +836,16 @@ class Conditions:
                 return measured
         return efficiency
 
+    def _soc_target_tolerance_percent(self):
+        """Trip tolerance below the SOC target (default 1 %)."""
+        try:
+            tolerance = float(getattr(
+                getattr(self, "config", None),
+                "soc_target_tolerance_percent", 1.0))
+        except (TypeError, ValueError):
+            tolerance = 1.0
+        return max(0.0, min(10.0, tolerance))
+
     def _battery_wear_cost_ct(self):
         """Configured wear cost in ct/kWh discharged (default 0)."""
         try:
@@ -1645,7 +1655,8 @@ class Conditions:
             except (TypeError, ValueError):
                 gap_pct = 2.0
             target_abs = target_soc / 100.0 * full_wh
-            trip_abs = (target_soc - 1.0) / 100.0 * full_wh
+            trip_abs = (target_soc - self._soc_target_tolerance_percent()) \
+                / 100.0 * full_wh
             resume_abs = trip_abs - gap_pct / 100.0 * full_wh
             try:
                 ceiling = Utils.convert_to_millicents(float(
@@ -1977,12 +1988,13 @@ class Conditions:
         Falls back to "don't abort" on any read failure, so a transient
         D-Bus glitch can't lock charging out entirely.
 
-        Includes a 1% tolerance so the abort doesn't oscillate around
-        the threshold due to SOC measurement noise.
+        Includes a configurable tolerance (soc_target_tolerance_percent,
+        default 1%) so the abort doesn't oscillate around the threshold
+        due to SOC measurement noise.
 
         Resume hysteresis (soc_target_resume_gap_percent, default 2%):
         the abort LATCHES once tripped and only releases when the SOC
-        falls below target - 1% - gap. Without it the band at the trip
+        falls below target - tolerance - gap. Without it the band at the trip
         boundary has zero width -- observed live as 5-minute
         grid-charge bursts with two SD Day-writes each (2026-10-05).
         """
@@ -2005,7 +2017,8 @@ class Conditions:
             # Latch lives on the class: Conditions objects are rebuilt
             # per evaluation cycle, instance state would be lost.
             cls = type(self)
-            trip_at = float(scheduler_soc) - 1.0
+            trip_at = float(scheduler_soc) \
+                - self._soc_target_tolerance_percent()
             resume_below = trip_at - gap
             soc = float(current_soc)
 
