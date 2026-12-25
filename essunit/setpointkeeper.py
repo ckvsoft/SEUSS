@@ -109,7 +109,7 @@ def _normalize_device_type(device_type):
     return dt if dt in ("vebus", "multi_rs") else "vebus"
 
 
-def get_keeper(mqtt_config, unit_id, max_discharge_power, logger=None,
+def get_keeper(mqtt_config, unit_id, logger=None,
                device_type="vebus"):
     """Process singleton per (unit_id, device_type); the thread starts
     once and lives for the process lifetime (essunit instances die
@@ -120,7 +120,7 @@ def get_keeper(mqtt_config, unit_id, max_discharge_power, logger=None,
         keeper = _KEEPERS.get(key)
         if keeper is None:
             keeper = SetpointKeeper(
-                mqtt_config, unit_id, max_discharge_power, logger,
+                mqtt_config, unit_id, logger,
                 device_type=device_type)
             _KEEPERS[key] = keeper
         return keeper
@@ -144,10 +144,6 @@ class SetpointKeeper:
 
     REFRESH_DEFAULT_S = 30
 
-    # SD settings the one-time guard reads/heals (see __init__).
-    DAY_REG_PATH = "/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day"
-    DISCHARGE_REG_PATH = "/settings/0/Settings/CGwacs/MaxDischargePower"
-
     @staticmethod
     def _write_topic_for(unit_id, device_type):
         if _normalize_device_type(device_type) == "multi_rs":
@@ -170,13 +166,12 @@ class SetpointKeeper:
         return (f"N/{unit_id}/settings/0/Settings/CGwacs/"
                 f"AcPowerSetPoint")
 
-    def __init__(self, mqtt_config, unit_id, max_discharge_power,
-                 logger=None, device_type="vebus"):
+    def __init__(self, mqtt_config, unit_id, logger=None,
+                 device_type="vebus"):
         self.logger = logger or CustomLogger()
         self.mqtt_config = dict(mqtt_config or {})
         self.unit_id = unit_id
         self.device_type = _normalize_device_type(device_type)
-        self.max_discharge_power = max_discharge_power
 
         try:
             from core.config import Config
@@ -189,15 +184,6 @@ class SetpointKeeper:
         self._write_topic = self._write_topic_for(
             self.unit_id, self.device_type)
         self._keepalive_topic = f"R/{self.unit_id}/keepalive"
-
-        # Reads/writes for the two SD settings (only for the
-        # one-time legacy heals in the guard). Paths must carry the
-        # settings/0 segment -- the bare "/Settings/..." form
-        # matches no published topic, so the guard read timed out
-        # silently and a stale MaxDischargePower=0 block (which
-        # blocks discharge forever) was never healed.
-        self._day_reg_path = self.DAY_REG_PATH
-        self._discharge_reg_path = self.DISCHARGE_REG_PATH
 
         # Live values (the GX pushes on change, not retained).
         self._consumption_topics = [
@@ -219,8 +205,6 @@ class SetpointKeeper:
         self._client_lock = threading.Lock()
         self._latest = {}  # topic -> (value, ts)
         self._latest_lock = threading.Lock()
-        self._guard_done = False
-
         self._state_lock = threading.Lock()
         self._charge_open = False
         self._charge_power_w = 0.0
@@ -596,8 +580,6 @@ class SetpointKeeper:
             for topic in (self._consumption_topics + self._pv_topics
                           + [self._neutral_topic, self._read_reply_topic]):
                 client.subscribe(topic)
-            if self.device_type == "vebus":
-                self._apply_guards(client)
         except Exception as e:
             self.logger.log.error(f"keeper on_connect failed: {e}")
 
@@ -636,67 +618,6 @@ class SetpointKeeper:
                     f"keeper publish rc={info.rc} {topic}")
         except Exception as e:
             self.logger.log.error(f"keeper publish failed {topic}: {e}")
-
-    def _apply_guards(self, client):
-        """
-        Once per process, at the first connect:
-          1. Disarm a legacy scheduler (Day=7 -> -7): with the
-             SetpointKeeper it is no longer a control channel.
-          2. Heal MaxDischargePower == 0 (0 -> config value): a stale
-             block left behind by a mid-flight death would otherwise
-             block discharge forever. The register is the user's GUI
-          after that.
-        From then on SEUSS never writes a setting again (only the
-        RAM setpoint).
-        """
-        if self._guard_done:
-            return
-        self._guard_done = True
-        try:
-            day = self._read_once(client, self._day_reg_path)
-            if day == 7:
-                self._write_sd(client, self._day_reg_path, -7)
-                self.logger.log.info(
-                    "Legacy scheduled charge disarmed (Day -> -7).")
-        except Exception as e:
-            self.logger.log.warning(f"keeper Day-guard failed: {e}")
-        try:
-            reg = self._read_once(client, self._discharge_reg_path)
-            if reg == 0:
-                self._write_sd(
-                    client, self._discharge_reg_path,
-                    self.max_discharge_power)
-                self.logger.log.info(
-                    f"MaxDischargePower heal: 0 -> "
-                    f"{self.max_discharge_power} (one-time).")
-        except Exception as e:
-            self.logger.log.warning(
-                f"keeper MaxDischarge-guard failed: {e}")
-
-    def _read_once(self, client, path):
-        reply = {"done": False, "value": None}
-        topic = f"N/{self.unit_id}{path}"
-
-        def cb(c, u, m):
-            try:
-                reply["value"] = json.loads(m.payload.decode()).get("value")
-            except Exception:
-                reply["value"] = None
-            reply["done"] = True
-
-        client.message_callback_add(topic, cb)
-        try:
-            client.publish(f"R/{self.unit_id}{path}", "")
-            start = time.time()
-            while not reply["done"] and time.time() - start < 5.0:
-                time.sleep(0.1)
-        finally:
-            client.message_callback_remove(topic)
-        return reply.get("value")
-
-    def _write_sd(self, client, path, value):
-        client.publish(
-            f"W/{self.unit_id}{path}", json.dumps({"value": value}))
 
     def _disconnect(self):
         with self._client_lock:

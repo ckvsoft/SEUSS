@@ -668,11 +668,6 @@ class SEUSS:
             # Kept for API compatibility; the backend selection was
             # removed (firmware decides hub4 vs classic per cycle).
             "control_backend": "classic",
-            "max_discharge_power_config": (
-                essunit.get_max_discharge_power_config()
-                if essunit is not None and hasattr(
-                    essunit, "get_max_discharge_power_config")
-                else None),
             "max_discharge_power_register": (
                 essunit.get_max_discharge_power_register()
                 if essunit is not None and hasattr(
