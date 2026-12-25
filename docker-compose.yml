@@ -1,0 +1,46 @@
+# SEUSS production container (server / NAS).
+#
+#   docker compose up -d --build
+#
+# Persistent data in ./data (gitignored): config.json, state/status.json,
+# logs/. Copy both files from a VenusOS-local install when migrating
+# (see README "Docker (server / NAS)") and STOP the Venus SEUSS service
+# first -- two SEUSS instances must never control the same ESS.
+#
+# Ports/bind via .env: SEUSS_BIND_IP (default loopback), SEUSS_HOST_PORT
+# (default 5001; 5000 is often taken), SEUSS_WS_HOST_PORT (default 8765 --
+# the web UI's live websocket connects there directly).
+services:
+  seuss:
+    build: .
+    image: seuss:local
+    container_name: seuss
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Vienna}
+      # Statistics/status in the persistent state volume (survives
+      # container recreates; a single-file bind mount cannot be used
+      # because the status save is an atomic rename).
+      SEUSS_STATUS_PATH: "/seuss-state/status.json"
+      # Uncomment ONLY together with only_observation: true units in
+      # the config (observation/test instance; the entrypoint guard
+      # refuses to start otherwise). Production control: leave unset.
+      # SEUSS_OBSERVATION_ONLY: "1"
+    ports:
+      - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5001}:5000"
+      - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_WS_HOST_PORT:-8765}:8765"
+    volumes:
+      - ./data/config.json:/app/config.json
+      - ./data/logs:/app/logs
+      - ./data/state:/seuss-state
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/battery', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 90s

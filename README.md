@@ -46,9 +46,9 @@ The ESS unit is controlled over MQTT, so SEUSS does not have to run directly on 
 
 ## Tested
 
-- ***Linux Ubuntu >= 22.04***
-- ***Venus OS Raspberry >= v3.12*** (statistics/monitoring only below 3.50)
-- ***Venus OS >= 3.50 required for ESS control*** (hub4 RAM setpoint; the classic SD-register backend was removed)
+- ***Linux Ubuntu >= 22.04*** (host for Docker or direct install)
+- ***Venus OS >= 3.50*** on the GX device (ESS control via the hub4 RAM setpoint; below 3.50 SEUSS only monitors/logs and performs no control writes)
+- ***Venus OS >= 3.79*** for Multi RS units (`device_type: multi_rs`, experimental)
 
 ## Install
 
@@ -74,6 +74,20 @@ On a Cerbo GX the filesystem is mounted read-only
 ```
 /opt/victronenergy/swupdate-scripts/resize2fs.sh
 ```
+
+## Docker (server / NAS)
+
+SEUSS also runs as a Docker container on any always-on host (server, NAS, …) and talks to the GX over MQTT — locally (`use_vrm: false`, GX LAN IP) or via VRM (`use_vrm: true`). The repo ships a production compose file (`docker-compose.yml`, image built from the repo `Dockerfile`) and an observation-only variant for test instances (`docker-compose.observation.yml`, refuses to start unless every enabled ESS unit is `only_observation`).
+
+```
+mkdir -p data/logs data/state
+cp config.json data/config.json        # your config (see migration below)
+docker compose up -d --build
+```
+
+Ports and mounts are env-driven (`.env` next to the compose file): `SEUSS_BIND_IP` (default loopback), `SEUSS_HOST_PORT` / `SEUSS_WS_HOST_PORT` (defaults 5001 / 8765 — pick free host ports), `TZ`. Persistent data lives in `./data` (`config.json`, `state/status.json`, `logs/`).
+
+**Migrating from a VenusOS-local install:** copy `config.json` (and `status.json` if you want your statistics/history) from `/data/seuss` on the GX into `./data/`, set `log_file_path` to `/app/logs/seuss.log` and the ESS unit to the GX LAN IP (or VRM). **First stop the SEUSS service on the Venus** (daemontools service under `/service/…`) — two SEUSS instances must never control the same ESS at the same time. Start the container, verify Web UI/API/log, then disable the Venus service autostart (service symlink / `rc.local` entry) once the Docker instance is proven.
 
 ## Configuration
 
@@ -137,7 +151,7 @@ When `tariff_resolution: quarterly` leaves small gaps between charge and dischar
 | `setpoint_refresh_seconds`                   | How often SEUSS re-sends the grid setpoint (default `30`, allowed 5–120). The Victron override decays ~180 s after the last write, so keep this well below that.                                                                                                     |
 | `feedin_max_w`                               | Ceiling (W) of the manual "feed into grid" slider on the index page, default `5000`. Slider: `-1` = off (automatic modes resume), `0` = hold grid neutral at 0 W, `> 0` = feed that many W into the grid.                                                            |
 | `feedin_min_soc_percent`                     | SOC floor (%) at which the manual slider auto-stops, default `25` (protects the pack). The feed-in also stops when the price is `<= 0` (feeding would cost money).                                                                                                   |
-| `grid_tariff_enabled`                        | Master switch for the grid-fee features (`grid_*`). Default `false`. Needs Victron hub4 firmware (the grid-import limit is enforced through the setpoint).                                                                                                           |
+| `grid_tariff_enabled`                        | Master switch for the grid-fee features (`grid_*`). Default `false`.                                                                                                                                                                                                  |
 | `grid_demand_peak_limit_w`                   | **Hard limit (W), default 10000** — the MUST tier (e.g. <10 kW/15 min all month; a single block over it triggers the penalty tariff for the whole month). The grid power SEUSS never exceeds while shaving is permitted. With peak shaving on, the battery covers a house load above it, down to the effective SOC floor (the higher of `grid_demand_peak_shaving_min_soc_percent` and the Venus ESS minimum SOC, which SEUSS reads from the ESS unit). `0` = no limit. |
 | `grid_demand_peak_target_w`                  | **Soft limit (W), default 5000** — the bonus tier (e.g. <5 kW). Highest grid power SEUSS allows itself **while charging**. Example: house already at 3 kW → SEUSS adds only ~2 kW of charging to stay at 5 kW. `0` = charge as fast as the total limit allows. With `grid_demand_peak_soft_shaving` on, the battery also shaves house peaks down to this value (see below). |
 | `grid_demand_peak_shaving`                   | Let the battery cover house peaks (default `false`). If a load alone would exceed the total limit, the battery discharges the difference — only above the SOC floor.                                                                                                  |
