@@ -22,6 +22,11 @@ services:
       # container recreates; a single-file bind mount cannot be used
       # because the status save is an atomic rename).
       SEUSS_STATUS_PATH: "/seuss-state/status.json"
+      # Browser-visible WebSocket host port (the container's own
+      # socket always listens on 8765; with several SEUSS instances
+      # on one host each page must dial ITS OWN published port or it
+      # falls back to another instance's live data).
+      SEUSS_PUBLIC_WS_PORT: "${SEUSS_WS_HOST_PORT:-8765}"
       # Uncomment ONLY together with only_observation: true units in
       # the config (observation/test instance; the entrypoint guard
       # refuses to start otherwise). Production control: leave unset.

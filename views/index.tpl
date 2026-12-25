@@ -116,9 +116,11 @@
         //   non-default port (e.g. https://example.com:50000/) and routes
         //   /ws by path. The browser only ever sees the proxy's URL, so
         //   a path-based route is the cleanest way to keep WS working.
-        // Slot 1: legacy direct-port (same hostname, port 8765) -- the
-        //   right answer for plain LAN installs where the page is served
-        //   directly from SEUSS on port 5000 and 8765 is reachable too.
+        // Slot 1: this instance's published WebSocket port, injected
+        //   by the server (SEUSS_PUBLIC_WS_PORT; 8765 for plain LAN
+        //   installs, the mapped host port under Docker). It must be
+        //   THIS instance's port -- a hardcoded 8765 binds to whichever
+        //   SEUSS owns that host port when several run on one host.
         // The first candidate that connects within ~2.5s wins; otherwise
         // we move on. After a successful connection that later drops,
         // reconnect uses the same winning URL until 10 failures, then
@@ -126,9 +128,10 @@
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const host = window.location.hostname;
         const pagePort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+        const publicWsPort = {{get('public_ws_port', 8765)}};
         const wsCandidates = [
             `${protocol}//${host}:${pagePort}/ws`,
-            `${protocol}//${host}:8765`,
+            `${protocol}//${host}:${publicWsPort}`,
         ];
         let wsCandidateIndex = 0;
         let wsUrl = wsCandidates[0];

@@ -944,14 +944,17 @@
             // Two-candidate auto-detect for the WS URL:
             //   slot 0: same-host:same-port/ws  -- works behind a reverse
             //           proxy that routes /ws by path
-            //   slot 1: same-host:8765           -- direct LAN connection
+            //   slot 1: same-host:<this instance's published WS port>
+            //           injected by the server (SEUSS_PUBLIC_WS_PORT,
+            //           8765 for plain LAN installs)
             // The first candidate that connects wins and is locked in.
             const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const wsHost = window.location.hostname;
             const wsPagePort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+            const publicWsPort = {{get('public_ws_port', 8765)}};
             const wsCandidates = [
                 wsProtocol + '//' + wsHost + ':' + wsPagePort + '/ws',
-                wsProtocol + '//' + wsHost + ':8765',
+                wsProtocol + '//' + wsHost + ':' + publicWsPort,
             ];
             let wsCandidateIndex = 0;
             let wsUrl = wsCandidates[0];
