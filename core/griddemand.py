@@ -62,6 +62,7 @@ class GridDemandTracker:
         self._last_ts = None
         self.month_key = None
         self.month_peak_w = 0.0
+        self._last_persist_ts = 0.0
         self._load()
 
     # ------------------------------------------------------------------
@@ -90,6 +91,25 @@ class GridDemandTracker:
             self.month_key = raw_key
             raw = self.statsmanager.get_data(self.GROUP, "month_peak_w")
             self.month_peak_w = float(raw or 0.0)
+            # Restore the running block when it is still the current
+            # 15-min block: previously block_wh lived only in RAM, so
+            # every restart/update silently discarded the energy
+            # accumulated in the running block and the measured
+            # month peak came out far below reality (HA showed a
+            # >8 kW 15-min peak while SEUSS reported 5.2 kW).
+            stored_start = self.statsmanager.get_data(
+                self.GROUP, "block_start_ts")
+            stored_wh = self.statsmanager.get_data(
+                self.GROUP, "block_wh")
+            if (isinstance(stored_start, (int, float))
+                    and not isinstance(stored_start, bool)
+                    and isinstance(stored_wh, (int, float))
+                    and not isinstance(stored_wh, bool)):
+                current_block = int(
+                    time.time() // self.BLOCK_S) * self.BLOCK_S
+                if float(stored_start) == float(current_block):
+                    self.block_start_ts = float(stored_start)
+                    self.block_wh = float(stored_wh)
         except (TypeError, ValueError):
             self.month_peak_w = 0.0
         current = time.strftime("%Y-%m")
@@ -98,6 +118,8 @@ class GridDemandTracker:
             # month, so the peak starts from zero again.
             self.month_key = current
             self.month_peak_w = 0.0
+            self.block_wh = 0.0
+            self.block_start_ts = None
             self._save(force=True)
             self.logger.log.info(
                 f"griddemand: new month {current}, demand peak reset.")
@@ -113,6 +135,12 @@ class GridDemandTracker:
             self.statsmanager.set_status_data(
                 self.GROUP, "month_peak_w", self.month_peak_w,
                 save_data=False)
+            self.statsmanager.set_status_data(
+                self.GROUP, "block_wh", float(self.block_wh),
+                save_data=False)
+            self.statsmanager.set_status_data(
+                self.GROUP, "block_start_ts",
+                float(self.block_start_ts or 0.0), save_data=False)
             if force:
                 self.statsmanager.save_data(force=True)
         except Exception as e:
@@ -141,23 +169,37 @@ class GridDemandTracker:
         if self._last_ts is None:
             self._last_power = power_w
             self._last_ts = timestamp
-            self.block_start_ts = int(
-                timestamp // self.BLOCK_S) * self.BLOCK_S
-            self.block_wh = 0.0
+            if self.block_start_ts is None:
+                self.block_start_ts = int(
+                    timestamp // self.BLOCK_S) * self.BLOCK_S
+                self.block_wh = 0.0
+            # else: restored running block from _load - keep its Wh.
             return
 
         dt = timestamp - self._last_ts
         if dt <= 0.0 or dt > 60.0:
+            # Gap (restart/pause): never invent energy, but do not
+            # throw away what this block already accumulated. Close
+            # the old block first if the gap crossed a boundary.
+            current_block = int(timestamp // self.BLOCK_S) * self.BLOCK_S
+            if self.block_start_ts is not None \
+                    and float(current_block) != float(self.block_start_ts):
+                self._close_block(float(current_block))
             self._last_power = power_w
             self._last_ts = timestamp
-            self.block_start_ts = int(
-                timestamp // self.BLOCK_S) * self.BLOCK_S
-            self.block_wh = 0.0
+            if self.block_start_ts is None:
+                self.block_start_ts = float(current_block)
+                self.block_wh = 0.0
             return
 
         self._accumulate(self._last_power * (dt / 3600.0), timestamp)
         self._last_power = power_w
         self._last_ts = timestamp
+        # Persist the running block (throttled) so a restart within
+        # the same block resumes instead of losing its energy.
+        if timestamp - self._last_persist_ts >= 60.0:
+            self._last_persist_ts = timestamp
+            self._save(force=True)
 
     def _accumulate(self, wh, ts):
         block_start = int(ts // self.BLOCK_S) * self.BLOCK_S
