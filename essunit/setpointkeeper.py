@@ -546,7 +546,9 @@ class SetpointKeeper:
                 self._battery_power_topic, (None, 0.0))
         if value is None or not ts or (time.time() - ts) > 90.0:
             return
-        step = max(-50.0, min(50.0, -float(value))) * 0.1
+        if abs(float(value)) <= 40.0:
+            return  # deadband: idle near zero, do not hunt ±0
+        step = max(-50.0, min(50.0, -float(value))) * 0.05
         new_bias = max(-150.0, min(300.0, self._hold_bias_w + step))
         if abs(new_bias - self._hold_bias_w) >= 1.0:
             self.logger.log.debug(
