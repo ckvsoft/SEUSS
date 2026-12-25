@@ -106,11 +106,7 @@ class Config(Singleton):
         # strategy several of these are subsumed by the marginal-price
         # rule and dormant; the editor hides cap-only flags there.
         # ------------------------------------------------------------------
-        # DEPRECATED: replaced by skip_charge_when_battery_covers_expensive_phase
-        "skip_charge_when_battery_sufficient": False,
-        # DEPRECATED: never useful in practice, replaced
-        "skip_charge_when_battery_covers_overnext": False,
-        # New: abort charge when the battery covers the entire upcoming
+        # Abort charge when the battery covers the entire upcoming
         # expensive phase until the next charge cluster (any price).
         "skip_charge_when_battery_covers_expensive_phase": False,
         # New: skip the current charge attempt when a STRICTLY cheaper
@@ -145,16 +141,6 @@ class Config(Singleton):
         # ------------------------------------------------------------------
         # Gates / control
         # ------------------------------------------------------------------
-        # Victron control backend:
-        #   "auto"        -- classic (default; kept for old config.json
-        #                    files, resolves to classic).
-        #   "classic"     -- toggles Schedule/Charge Day + MaxDischargePower
-        #                    (localsettings, SD-backed writes).
-        # The former "dynamic_ess" backend was removed 2026-10: its
-        # leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        # scheduled charging on VenusOS 3.7x. Legacy values resolve to
-        # classic.
-        "control_backend": "auto",
         "delay_grid_charging_below_active_soc_limit": False,
         # Discharge fall-through for vetoed charge windows ("olive
         # hours"): when a charge window matches (block rule true) but a
@@ -495,8 +481,6 @@ class Config(Singleton):
             # DEFAULT_CONFIG_TEMPLATE; the load_config loop reads them
             # from the actual config.json on startup.
             self.use_solar_forecast_to_abort = False
-            self.skip_charge_when_battery_sufficient = False
-            self.skip_charge_when_battery_covers_overnext = False
             self.skip_charge_when_battery_covers_expensive_phase = False
             self.skip_charge_when_cheaper_cluster_coming = False
             self.skip_charge_for_upcoming_negative_prices = False
@@ -508,7 +492,6 @@ class Config(Singleton):
             # DEFAULT_CONFIG_TEMPLATE; load_config reads the real values).
             self.charging_strategy = "cap"
             self.economic_price_ceiling = 60
-            self.control_backend = "auto"
             self.round_trip_efficiency = 0.90
             self.round_trip_efficiency_source = "config"
             self.battery_wear_cost_ct_per_kwh = 0.0
@@ -610,8 +593,6 @@ class Config(Singleton):
         # baked into _init. These are not part of the `prices` block.
         for attr, default in (
             ("use_solar_forecast_to_abort", False),
-            ("skip_charge_when_battery_sufficient", False),
-            ("skip_charge_when_battery_covers_overnext", False),
             ("skip_charge_when_battery_covers_expensive_phase", False),
             ("skip_charge_when_cheaper_cluster_coming", False),
             ("skip_charge_for_upcoming_negative_prices", False),
@@ -646,16 +627,6 @@ class Config(Singleton):
         if isinstance(strategy, str):
             strategy = strategy.strip().lower()
         self.charging_strategy = strategy if strategy in ("cap", "economic") else "cap"
-
-        # Control backend selection (classic toggles vs Dynamic ESS
-        # schedules). "auto" is resolved at runtime against the actual
-        # firmware capabilities (see essunit.resolve_control_backend).
-        backend = config_data.get("control_backend", "auto")
-        if isinstance(backend, str):
-            backend = backend.strip().lower()
-        # Legacy values ("auto", "dynamic_ess") resolve to classic --
-        # the dynamic_ess backend was removed 2026-10.
-        self.control_backend = backend if backend in ("auto", "classic", "dynamic_ess") else "auto"
 
         # Numeric strategy tunables -- type-safe like the solar_adj block.
         for attr, default in (

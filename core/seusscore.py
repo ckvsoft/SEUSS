@@ -98,9 +98,6 @@ class SEUSS:
             # feed-in control (the slider bridges through it into the
             # process-wide SetpointKeeper singleton).
             self._latest_essunit = essunit
-            # Resolve the control backend (classic register toggles)
-            # against the actual firmware. Logged once per change.
-            self._resolve_control_backend(essunit)
 
             unit_config = essunit.get_config()
             active_soc_limit = essunit.get_active_soc_limit()
@@ -479,27 +476,6 @@ class SEUSS:
         self.items.log_items()
         self.no_data[0] = 0
 
-    def _resolve_control_backend(self, essunit):
-        """
-        Resolve + log the Victron control backend. Cheap enough to run
-        every cycle; only backend CHANGES are logged.
-        """
-        if not hasattr(essunit, "resolve_control_backend"):
-            return
-        try:
-            backend = essunit.resolve_control_backend(self.config)
-            previous = getattr(essunit, "get_control_backend", lambda: None)()
-            essunit.set_control_backend(backend)
-            if backend != previous:
-                self.logger.log.info(
-                    f"Control backend: {backend}"
-                    + (f" (was {previous})" if previous is not None else "")
-                )
-        except Exception as e:
-            self.logger.log.warning(
-                f"Control backend resolution failed, keeping classic: {e}"
-            )
-
     def _manual_feedin_guard(self, feedin=True):
         """
         (allowed, reason) for the manual grid overlay -- ONE guard
@@ -689,10 +665,9 @@ class SEUSS:
                             if essunit is not None else None),
             "min_soc_percent": (essunit.get_battery_minimum_soc_limit()
                                 if essunit is not None else None),
-            "control_backend": (essunit.get_control_backend()
-                                if essunit is not None and
-                                hasattr(essunit, "get_control_backend")
-                                else "classic"),
+            # Kept for API compatibility; the backend selection was
+            # removed (firmware decides hub4 vs classic per cycle).
+            "control_backend": "classic",
             "charging_strategy": getattr(self.config, "charging_strategy", "cap"),
             "current_price": self.items.get_current_price(True),
             "economic": economic,
