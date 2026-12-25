@@ -511,6 +511,10 @@ class Victron(ESSUnit):
                         except (TypeError, ValueError):
                             current_f = None
                         if current_f != desired_f:
+                            self.logger.log.info(
+                                f"{getattr(self, '_name', 'Victron')} SD "
+                                f"discharge gate -> {desired} W "
+                                f"(was {current}).")
                             self._publish(
                                 f"/{self.unit_id}/settings/0/Settings/CGwacs/"
                                 f"MaxDischargePower", desired)
