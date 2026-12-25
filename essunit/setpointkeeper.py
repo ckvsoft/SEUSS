@@ -568,9 +568,12 @@ class SetpointKeeper:
             net_w = sum(grid_vals) - float(batt_v)
             if self._hold_sp_ema is None:
                 self._hold_sp_ema = net_w
-            else:
+            elif abs(net_w - self._hold_sp_ema) > 40.0:
+                # Slow approach only: bridge values lag/quantize, a
+                # hot EMA oscillates the setpoint by ±50 W instead of
+                # settling the pack near zero.
                 self._hold_sp_ema = (
-                    0.7 * self._hold_sp_ema + 0.3 * net_w)
+                    0.95 * self._hold_sp_ema + 0.05 * net_w)
             return max(0.0, self._hold_sp_ema)
         self._update_hold_bias()
         return max(0.0, house_w - pv_w + self._hold_bias_w)
