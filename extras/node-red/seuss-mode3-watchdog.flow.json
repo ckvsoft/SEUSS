@@ -252,5 +252,44 @@
                 "wddebug000000000000001"
             ]
         ]
+    },
+    {
+        "id": "wdreqinj0000000001",
+        "type": "inject",
+        "z": "wdflow00000000000001",
+        "name": "Hub4Mode R-Read alle 30s (sofort beim Deploy)",
+        "props": [
+            {
+                "p": "payload",
+                "v": "",
+                "vt": "str"
+            }
+        ],
+        "repeat": "30",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "2",
+        "topic": "",
+        "payloadType": "string",
+        "x": 120,
+        "y": 430,
+        "wires": [
+            [
+                "wdreqout00000000001"
+            ]
+        ]
+    },
+    {
+        "id": "wdreqout00000000001",
+        "type": "mqtt out",
+        "z": "wdflow00000000000001",
+        "name": "R-Request Hub4Mode lesen",
+        "topic": "R/d83add7fec91/settings/0/Settings/CGwacs/Hub4Mode",
+        "qos": "",
+        "retain": "",
+        "broker": "wdbrk000000000000001",
+        "x": 420,
+        "y": 430,
+        "wires": []
     }
 ]
