@@ -936,7 +936,8 @@ class SEUSS:
         # SD discharge-gate demand: peak shaving needs the pack
         # physically allowed to discharge. Open the gate only when
         # shaving is armed (SOC above floor) AND the running 15-min
-        # block average already heads for the limit (>70% of hard) —
+        # block average already heads for the effective cap (>70% of
+        # it — the soft tier when reachable, else the hard limit) —
         # normal quarters stay gate-closed so HOLD cannot drain the
         # pack through the estimator gap. Unknown data -> closed.
         if shaving and hard > 0.0:
@@ -946,7 +947,8 @@ class SEUSS:
                 if tracker is not None:
                     q_avg = float(
                         tracker.get_status().get("quarter_avg_w") or 0.0)
-                    self._demand_gate_open = q_avg > 0.7 * hard
+                    cap = shaving_cap_w if shaving_cap_w > 0.0 else hard
+                    self._demand_gate_open = q_avg > 0.7 * cap
             except Exception:
                 self._demand_gate_open = False
         try:
