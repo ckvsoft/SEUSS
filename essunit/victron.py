@@ -90,11 +90,6 @@ class Victron(ESSUnit):
         # a band threshold under load. None = not yet detected.
         self._detected_pack_full_voltage = None
 
-        # Control backend: "classic" (Schedule/Charge Day + MaxDischargePower
-        # toggles). The former "dynamic_ess" backend was removed 2026-10:
-        # its leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        # scheduled charging on VenusOS 3.7x. Only classic remains.
-        self._control_backend = "classic"
         # SetpointKeeper: prozessweites Singleton (lazily via
         # self._keeper()); start/stopp durch set_charge/set_discharge.
         self._hub4_available = None      # None = not probed yet
@@ -106,20 +101,6 @@ class Victron(ESSUnit):
         victron_ess_unit = next((ess for ess in config_data.get('ess_unit', []) if ess.get('name') == self._name), None)
         enabled_value = victron_ess_unit.get('enabled') if victron_ess_unit else False
         only_observation_value = victron_ess_unit.get('only_observation') if victron_ess_unit else False
-
-        # Re-resolve the control backend on every config change so the
-        # editor switch takes effect without a process restart.
-        try:
-            backend = self.resolve_control_backend(
-                config_data.get("control_backend", "auto")
-            )
-            if backend != self._control_backend:
-                self.logger.log.info(
-                    f"Control backend changed: {self._control_backend} -> {backend}"
-                )
-                self._control_backend = backend
-        except Exception as e:
-            self.logger.log.warning(f"Control backend re-resolve failed: {e}")
 
         self.only_observation = bool(only_observation_value)
         if only_observation_value:
@@ -500,43 +481,6 @@ class Victron(ESSUnit):
 
         except (TypeError, ValueError) as e:
             self.logger.log.error(f"Error: {e}")
-
-    def set_control_backend(self, backend):
-        """
-        Legacy shim -- older config.json files may carry
-        control_backend="dynamic_ess" (or "auto"). Only "classic"
-        exists; anything else resolves to classic.
-        """
-        if backend != "classic":
-            self.logger.log.info(
-                f"Control backend {backend!r} is no longer available -- "
-                "using classic."
-            )
-        self._control_backend = "classic"
-
-    def get_control_backend(self):
-        return self._control_backend
-
-    def resolve_control_backend(self, config):
-        """
-        Resolve the configured control backend. Only "classic" exists:
-        the former dynamic_ess backend was removed (2026-10) -- its
-        leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        scheduled charging on VenusOS 3.7x. Legacy config values
-        ("auto", "dynamic_ess") resolve to classic.
-        """
-        if isinstance(config, str):
-            configured = config
-        else:
-            configured = getattr(config, "control_backend", "classic")
-        if configured not in ("auto", "classic", "dynamic_ess"):
-            configured = "classic"
-        if configured == "dynamic_ess":
-            self.logger.log.info(
-                "control_backend=dynamic_ess is no longer available -- "
-                "using classic."
-            )
-        return "classic"
 
     def hub4_available(self):
         """
