@@ -656,6 +656,19 @@ class SEUSS:
             except Exception:
                 pass
 
+        # Rolling realtime loss/efficiency (integrated energy over
+        # 15/60 min windows; None until enough data accumulated).
+        _roll15 = {}
+        _roll60 = {}
+        try:
+            _pc = self.power_consumption_manager.get_instance()
+            if _pc is not None and hasattr(
+                    _pc, "get_rolling_loss_efficiency"):
+                _roll15 = _pc.get_rolling_loss_efficiency(15) or {}
+                _roll60 = _pc.get_rolling_loss_efficiency(60) or {}
+        except Exception:
+            _roll15, _roll60 = {}, {}
+
         payload = {
             "state": state,
             "charge_condition": charge_result.condition,
@@ -691,6 +704,11 @@ class SEUSS:
                 else None),
             "manual_feedin": manual_feedin,
             "grid_demand": grid_demand,
+            "loss_15m_w": _roll15.get("loss_w"),
+            "efficiency_15m_pct": _roll15.get("efficiency_pct"),
+            "loss_60m_w": _roll60.get("loss_w"),
+            "efficiency_60m_pct": _roll60.get("efficiency_pct"),
+            "imbalance_15m_wh": _roll15.get("imbalance_wh"),
             "timestamp": TimeUtilities.get_now().isoformat(),
         }
         try:
