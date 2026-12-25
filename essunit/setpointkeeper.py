@@ -184,6 +184,7 @@ class SetpointKeeper:
         self._write_topic = self._write_topic_for(
             self.unit_id, self.device_type)
         self._keepalive_topic = f"R/{self.unit_id}/keepalive"
+        self._keepalive_seq = 0
 
         # Live values (the GX pushes on change, not retained).
         self._consumption_topics = [
@@ -598,7 +599,18 @@ class SetpointKeeper:
     def _keep_alive(self):
         try:
             client = self._ensure_client()
-            info = client.publish(self._keepalive_topic, payload="1", qos=1)
+            # Sequenced heartbeat: the GX dbus-mqtt bridge caches and
+            # repeats the last R-topic payload to existing subscribers
+            # even after the publisher dies, so a constant "1" cannot
+            # distinguish alive from cached. Consumers (Mode-3
+            # watchdog) must check that seq/ts actually advance.
+            self._keepalive_seq += 1
+            payload = json.dumps({
+                "seq": self._keepalive_seq,
+                "ts": int(time.time() * 1000),
+            })
+            info = client.publish(
+                self._keepalive_topic, payload=payload, qos=1)
             if info.rc != 0:
                 self.logger.log.warning(
                     f"keeper keepalive rc={info.rc}")
