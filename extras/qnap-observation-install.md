@@ -136,6 +136,14 @@ journal keeps writing).
 
 ## 5. Start
 
+Optional, nicer QNAP names for the friend's live system: before the
+first start you may change only the two `container_name` values in
+`docker-compose.observation.yml` to e.g. `seuss-nickelsdorf` and
+`seuss-nickelsdorf-collector`. Do **not** rename the service keys
+(`seuss-observation` / `seuss-decision-collector`) — the collector's
+internal URLs and `depends_on` use those names. With renamed
+containers, use the new names in `docker ps` / `docker logs` below.
+
 ```bash
 docker compose -f docker-compose.observation.yml up -d --build
 docker ps | grep seuss
