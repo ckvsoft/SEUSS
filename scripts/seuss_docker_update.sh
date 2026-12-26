@@ -2,11 +2,13 @@
 # SEUSS Docker update (production installation).
 #
 # Usage (from the installation directory, i.e. the extracted repo root):
-#   ./scripts/seuss_docker_update.sh
+#   ./scripts/seuss_docker_update.sh [dev|main]
+# Branch selection like the Venus installer: argument wins, then
+# $SEUSS_BRANCH, then main (stable). Use dev only for test installs.
 #
 # What it does:
 #   1. Backs up the live config + status into ./backups/<timestamp>/
-#   2. Downloads the branch zip (SEUSS_BRANCH, default: dev) from GitHub
+#   2. Downloads the branch zip (dev|main) from GitHub
 #   3. Copies the new code over the installation, preserving the
 #      instance data directory (data/) untouched
 #   4. Rebuilds/restarts via docker compose
@@ -21,7 +23,14 @@ COMPOSE_FILE="docker-compose.yml"
 DATA_DIR="data"
 DEFAULT_PORT="5001"
 
-BRANCH="${SEUSS_BRANCH:-dev}"
+BRANCH="${1:-${SEUSS_BRANCH:-main}}"
+case "$BRANCH" in
+    dev|main) ;;
+    *)
+        echo "usage: $0 [dev|main]  (default: main)" >&2
+        exit 2
+        ;;
+esac
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 cd "$ROOT"
