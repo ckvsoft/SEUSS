@@ -4,7 +4,8 @@
 # Usage (from the installation directory, i.e. the extracted repo root):
 #   ./scripts/seuss_docker_update.sh [dev|main]
 # Branch selection like the Venus installer: argument wins, then
-# $SEUSS_BRANCH, then main (stable). Use dev only for test installs.
+# $SEUSS_BRANCH from the environment, then SEUSS_BRANCH from ./.env,
+# then main (stable). Use dev only for test installs.
 #
 # What it does:
 #   1. Backs up the live config + status into ./backups/<timestamp>/
@@ -26,7 +27,16 @@ COMPOSE_FILE="docker-compose.yml"
 DATA_DIR="data"
 DEFAULT_PORT="5001"
 
-BRANCH="${1:-${SEUSS_BRANCH:-main}}"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+cd "$ROOT"
+
+# Branch: argument > $SEUSS_BRANCH (environment) > ./.env > main.
+BRANCH="${1:-${SEUSS_BRANCH:-}}"
+if [ -z "$BRANCH" ] && [ -f "$ROOT/.env" ]; then
+    BRANCH=$(grep -E '^SEUSS_BRANCH=' "$ROOT/.env" | tail -n 1 | cut -d= -f2-)
+fi
+[ -n "$BRANCH" ] || BRANCH="main"
 case "$BRANCH" in
     dev|main) ;;
     *)
@@ -34,9 +44,6 @@ case "$BRANCH" in
         exit 2
         ;;
 esac
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-cd "$ROOT"
 
 if [ ! -f "$COMPOSE_FILE" ]; then
     echo "error: $COMPOSE_FILE not found in $ROOT" >&2
