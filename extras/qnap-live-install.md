@@ -3,17 +3,13 @@
 For the session/agent working **on the friend's QNAP itself**.
 This installs the friend's **live, controlling** SEUSS for his
 Nickelsdorf ESS (portal `d83add163355`) as a single production
-Docker container. It is **not** the observation instance and has
-nothing to do with the read-only observation still running on the
-old server (`10.1.1.254`, `docker-compose.observation.yml` there
-stays observation-only). One live controller per ESS: this QNAP
-instance is the only writer; the server observation only reads.
+Docker container. One live controller per ESS: this QNAP instance
+is the only writer.
 
 ## 0. Hard rules
 
 - Production compose (`docker-compose.yml`), **one** service
-  (`seuss`), **no** decision collector, **no**
-  `SEUSS_OBSERVATION_ONLY` env.
+  (`seuss`), **no** extra collector container.
 - Config (`data/config.json`) is created on the QNAP by the owner.
   Credentials (only needed for the VRM fallback) are entered on
   the device — never via chat, never committed (path is gitignored).
@@ -72,8 +68,7 @@ files host-to-host to the QNAP `data/` directory and adapt only
 the connection fields (step 3, first bullet) plus
 `log_file_path: /app/logs/seuss.log`. His old settings (markets,
 panels, tariffs, strategy) are authoritative — do not overwrite
-them with values from other installations or from our server
-observation.
+them with values from other installations.
 
 Only if no old-SEUSS config is available: create `data/config.json`
 fresh on the QNAP (chmod 600) from the SEUSS template defaults
@@ -103,8 +98,8 @@ plus the friend's real values:
   unknown, leave `grid_tariff_enabled: false` until the friend
   provides it — shaving with a copied limit is worse than none.
 - PV panels from the friend's actual arrays (name, kWp, area,
-  azimuth/tilt, location). The old observation values are only a
-  starting point to verify against the real installation/VRM.
+  azimuth/tilt, location), verified against the real installation
+  and the PV inverters visible on the Venus/VRM.
 - **Charging target lives in the GX, not here:** SEUSS reads the
   scheduler SOC target live from the Venus. Agree the target with
   the friend and set it in the GX ESS settings; do not hard-code a
@@ -133,12 +128,8 @@ Fresh start (no old status) has no consumption history: the
 economic forecast uses the flat average until >=3 complete days
 exist, then the hourly median profile. If the old SEUSS
 `status.json` was copied above, the profile/statistics continue
-seamlessly. Our server observation data is **not** required for
-the live instance: only as an optional seed (`state/status.json`)
-if the friend's old SEUSS has no status history left — and its
-`decisions.jsonl` journal is an analysis archive only (SEUSS
-runtime never reads it). Do not mix observation data into a live
-start whose old-SEUSS status exists.
+seamlessly. Start the live instance only from his old SEUSS
+config/status — never seed it with data from any other system.
 
 ## 4. Start
 
@@ -148,8 +139,8 @@ docker ps | grep seuss
 docker logs seuss | tail -30
 ```
 
-Expected: no entrypoint-guard refusal (observation env is NOT
-set), keeper connects to the GX, first evaluation cycle runs.
+Expected: keeper connects to the GX and the first evaluation
+cycle runs.
 
 ## 5. Verify live control (all must hold)
 
@@ -177,7 +168,7 @@ docker compose restart seuss
 # update (no manual file copying - the script backs up config+status
 # to ./backups/<timestamp>/, downloads the branch, preserves data/,
 # rebuilds and health-checks):
-./scripts/seuss_docker_update.sh prod
+./scripts/seuss_docker_update.sh
 ```
 
 Persistent data in `data/` (`config.json`, `state/status.json`,
