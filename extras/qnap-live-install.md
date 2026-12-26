@@ -168,7 +168,7 @@ docker compose restart seuss
 # update (no manual file copying - the script backs up config+status
 # to ./backups/<timestamp>/, downloads the branch, preserves data/,
 # rebuilds and health-checks):
-./scripts/seuss_docker_update.sh
+./scripts/seuss_docker_update.sh main   # stable; use dev only for tests
 ```
 
 Persistent data in `data/` (`config.json`, `state/status.json`,
