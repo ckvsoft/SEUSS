@@ -26,6 +26,10 @@ services:
       # 8765 and silently show another instance's live data when
       # several SEUSS containers share one host.
       SEUSS_PUBLIC_WS_PORT: "${SEUSS_WS_HOST_PORT:-8765}"
+      # Reverse-proxy subpath (e.g. Traefik PathPrefix /seuss without
+      # stripPrefix): routes, template URLs and the websocket
+      # candidate then carry the prefix. Empty = root deployment.
+      SEUSS_BASE_PATH: "${SEUSS_BASE_PATH:-}"
     ports:
       - "${SEUSS_BIND_IP:-127.0.0.1}:${SEUSS_HOST_PORT:-5000}:5000"
       # Live-update websocket, published on SEUSS_WS_HOST_PORT and
