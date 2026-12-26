@@ -182,15 +182,17 @@ tail -f docker-test/logs/decisions.jsonl   # new JSONL records appear
 docker compose -f docker-compose.observation.yml ps
 docker compose -f docker-compose.observation.yml restart seuss-observation
 docker compose -f docker-compose.observation.yml logs -f seuss-observation
-# update: re-download the zip (step 2), keep docker-test/ untouched, then:
-docker compose -f docker-compose.observation.yml up -d --build
+# update (no manual file copying - the script backs up config+status
+# to ./backups/<timestamp>/, downloads the branch, preserves
+# docker-test/, rebuilds and health-checks):
+./scripts/seuss_docker_update.sh observation
 # rollback: docker compose -f docker-compose.observation.yml down
 ```
 
 Persistent data lives in `docker-test/` (`config.json`, `state/`
 status+profile history, `logs/` incl. `decisions.jsonl`) and
-survives container recreation. Back up `docker-test/` before
-updates. The old instance on the server can be stopped once the
+survives container recreation; the update script never touches it.
+The old instance on the server can be stopped once the
 QNAP journal/API verified — never run two *controlling* instances;
 both are observation-only here, but stop the old one anyway to
 avoid duplicate collectors.
