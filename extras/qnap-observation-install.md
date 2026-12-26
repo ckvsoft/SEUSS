@@ -59,36 +59,61 @@ python3 -m zipfile -e seuss-dev.zip ./   # or: unzip seuss-dev.zip
 You need `docker-compose.observation.yml`, `Dockerfile`, `core/`, …
 in this directory (not in a subfolder).
 
-## 3. Config (owner-only step — do not do this over chat)
+## 3. Config: build it from the friend's Venus, not from the old observation
 
-Preferred: copy the existing observation config host-to-host from
-the current server (it already contains the friend's VRM login and
-the tuned market/grid settings):
+The old server observation was only a measuring/simulation
+instance. Do **not** copy its `config.json` wholesale: parts of it
+(grid work price, 9,800 W demand limit, placeholder supplier fee)
+were copied from a different system and are not authoritative for
+the friend's installation.
 
-```bash
-mkdir -p docker-test/logs docker-test/state
-chmod 700 docker-test
-# from the machine that can reach both hosts (owner does this):
-#   scp -P 19022 chris@10.1.1.254:~/seuss-observation/src/docker-test/config.json ./docker-test/config.json
-chmod 600 docker-test/config.json
-```
-
-Fresh-create fallback (only if no copy is possible): create
-`docker-test/config.json` on the QNAP with at least:
+Create `docker-test/config.json` fresh on the QNAP (owner-only
+step — credentials are entered on the device, never via chat):
 
 - `ess_unit[0]`: `name: Victron`, `use_vrm: true`,
   `unit_id: d83add163355`, `ip_address: venus.local` (ignored under
-  VRM), `user`/`password`: friend's VRM portal credentials
-  (entered on the device by the owner), `only_observation: true`,
-  `device_type: vebus`, `enabled: true`,
+  VRM), `user`/`password`: friend's VRM portal credentials,
+  `only_observation: true`, `device_type: vebus`, `enabled: true`,
   `max_discharge_power: -1`
 - `log_file_path: /app/logs/seuss.log` (container path, important)
-- One primary market enabled (the running instance uses Awattar AT)
-- `grid_tariff_enabled`/`grid_*` as in the copied instance
+- Simulation inputs from the **friend's actual system**: his real
+  PV panels (name, kWp, area, orientation/angle, location),
+  his actual supplier/market and fee formula, his actual grid
+  work price and demand-charge limit, and the charging strategy
+  he actually wants simulated (the running observation used
+  Awattar AT primary, economic strategy, 8 charge / 8 discharge
+  blocks — use those only after confirming they match his tariff
+  and installation). Physical GX/ESS values such as minimum SOC,
+  battery limits and Hub4Mode are read live from the Venus via
+  VRM by SEUSS; do not hard-code copies of them.
+- If a value is not yet known (e.g. the friend's exact supplier
+  fee), leave the SEUSS template default, mark it TODO in the
+  handover note, and correct it with the friend — do not silently
+  inherit the old observation's copied values.
 
 The entrypoint guard will refuse to start if any enabled unit
 lacks `only_observation: true` — that is intentional, fix the
 config, never the guard.
+
+## 3a. Migrate only the collected data from the old observation
+
+From the old server instance (host-to-host, owner does the copy):
+
+```bash
+# on the QNAP, after the fresh config above exists:
+mkdir -p docker-test/logs docker-test/state
+chmod 700 docker-test
+#   scp -P 19022 chris@10.1.1.254:~/seuss-observation/src/docker-test/state/status.json ./docker-test/state/status.json
+#   scp -P 19022 chris@10.1.1.254:~/seuss-observation/src/docker-test/logs/decisions.jsonl ./docker-test/logs/decisions.jsonl
+chmod 600 docker-test/config.json
+```
+
+`state/status.json` carries the consumption/profile history and
+statistics continuity; `logs/decisions.jsonl` is the decision
+journal collected so far. Stop the old server collector after the
+copy so only one journal writer remains. Do not copy the old
+observation `config.json` itself (see above) — fresh config first,
+data second.
 
 ## 4. Port/env file
 
@@ -135,6 +160,9 @@ tail -f docker-test/logs/decisions.jsonl   # new JSONL records appear
 ```
 
 - API timestamp fresh (within ~5 min), SOC/state plausible vs VRM
+- Migrated history took effect: `/api/battery` economic block shows
+  the consumption profile from the copied `state/status.json`
+  (e.g. `hourly-median` with profile days > 0, not flat-average)
 - Browser: `http://<QNAP-LAN-IP>:5001` shows live values fluctuating
   (websocket port mapping must match `SEUSS_WS_HOST_PORT`)
 - `docker logs seuss-observation` shows **no** write attempts and
