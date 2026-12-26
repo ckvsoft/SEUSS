@@ -28,8 +28,23 @@ DATA_DIR="data"
 DEFAULT_PORT="5001"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+ROOT="${SEUSS_UPDATE_ROOT:-$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)}"
 cd "$ROOT"
+
+# --- self-re-exec guard -------------------------------------------------
+# This script replaces its own file during the copy below. A shell
+# reads its script incrementally, so overwriting the running file
+# makes it continue at the old byte offset inside the NEW text
+# (observed on QNAP: syntax error around the backup block). Re-exec
+# from a private temp copy first; the copy loop may then safely
+# replace scripts/seuss_docker_update.sh on disk.
+if [ -z "${SEUSS_UPDATER_REEXEC:-}" ]; then
+    _self_tmp=$(mktemp)
+    cp "$0" "$_self_tmp"
+    chmod +x "$_self_tmp" 2>/dev/null || true
+    SEUSS_UPDATER_REEXEC=1 SEUSS_UPDATER_TMP="$_self_tmp" \
+        SEUSS_UPDATE_ROOT="$ROOT" exec /bin/sh "$_self_tmp" "$@"
+fi
 
 # Branch: argument > $SEUSS_BRANCH (environment) > ./.env > main.
 BRANCH="${1:-${SEUSS_BRANCH:-}}"
@@ -63,7 +78,7 @@ fi
 
 # --- download & extract ----------------------------------------------
 TMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+trap 'rm -rf "$TMP_DIR"; [ -z "${SEUSS_UPDATER_TMP:-}" ] || rm -f "$SEUSS_UPDATER_TMP"' EXIT INT TERM
 ZIP_FILE="$TMP_DIR/seuss.zip"
 URL="https://github.com/ckvsoft/SEUSS/archive/refs/heads/${BRANCH}.zip"
 echo "downloading $URL"
