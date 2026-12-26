@@ -1,15 +1,14 @@
 #!/bin/sh
-# SEUSS Docker update (production or observation installation).
+# SEUSS Docker update (production installation).
 #
 # Usage (from the installation directory, i.e. the extracted repo root):
-#   ./scripts/seuss_docker_update.sh [prod|observation]
+#   ./scripts/seuss_docker_update.sh
 #
 # What it does:
 #   1. Backs up the live config + status into ./backups/<timestamp>/
 #   2. Downloads the branch zip (SEUSS_BRANCH, default: dev) from GitHub
 #   3. Copies the new code over the installation, preserving the
-#      instance data directory (data/ for prod, docker-test/ for
-#      observation) untouched
+#      instance data directory (data/) untouched
 #   4. Rebuilds/restarts via docker compose
 #   5. Health-checks /api/battery on the configured host port
 #
@@ -18,23 +17,9 @@
 # from ./backups/ and re-checkout the previous code version.
 set -eu
 
-MODE="${1:-prod}"
-case "$MODE" in
-    prod)
-        COMPOSE_FILE="docker-compose.yml"
-        DATA_DIR="data"
-        DEFAULT_PORT="5001"
-        ;;
-    observation)
-        COMPOSE_FILE="docker-compose.observation.yml"
-        DATA_DIR="docker-test"
-        DEFAULT_PORT="5000"
-        ;;
-    *)
-        echo "usage: $0 [prod|observation]" >&2
-        exit 2
-        ;;
-esac
+COMPOSE_FILE="docker-compose.yml"
+DATA_DIR="data"
+DEFAULT_PORT="5001"
 
 BRANCH="${SEUSS_BRANCH:-dev}"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -101,7 +86,7 @@ for entry in "$INNER_DIR"/* "$INNER_DIR"/.[!.]*; do
     [ -e "$entry" ] || continue
     base=$(basename "$entry")
     case "$base" in
-        data|docker-test)
+        data)
             echo "preserve: $base/"
             continue
             ;;
@@ -145,7 +130,6 @@ if [ "$_ok" != "1" ]; then
     echo "error: health check failed after update - inspect logs:" >&2
     # shellcheck disable=SC2086
     $COMPOSE -f "$COMPOSE_FILE" logs --tail=30 seuss 2>/dev/null || true
-    $COMPOSE -f "$COMPOSE_FILE" logs --tail=30 seuss-observation 2>/dev/null || true
     echo "rollback: restore $BACKUP_DIR and re-run the previous code version" >&2
     exit 1
 fi
