@@ -201,6 +201,9 @@ class SetpointKeeper:
         # FREE mirrors it instead of imposing anything of its own.
         self._neutral_topic = self._neutral_topic_for(
             self.unit_id, self.device_type)
+        # Venus system name (free text) for UI instance labelling.
+        self._system_name_topic = (
+            f"N/{self.unit_id}/settings/0/Settings/SystemSetup/SystemName")
 
         self._client = None
         self._client_lock = threading.Lock()
@@ -579,7 +582,8 @@ class SetpointKeeper:
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         try:
             for topic in (self._consumption_topics + self._pv_topics
-                          + [self._neutral_topic, self._read_reply_topic]):
+                          + [self._neutral_topic, self._read_reply_topic,
+                             self._system_name_topic]):
                 client.subscribe(topic)
         except Exception as e:
             self.logger.log.error(f"keeper on_connect failed: {e}")
@@ -590,11 +594,25 @@ class SetpointKeeper:
             value = payload.get("value") if isinstance(payload, dict) else None
             if value is None:
                 return
-            value = float(value)
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = str(value)  # free-text settings (SystemName)
         except Exception:
             return
         with self._latest_lock:
             self._latest[msg.topic] = (value, time.time())
+
+    def get_system_name(self):
+        """Venus system name (Settings/SystemSetup/SystemName) from
+        the keeper's live store, or None if empty/missing."""
+        with self._latest_lock:
+            value, _ts = self._latest.get(
+                self._system_name_topic, (None, 0.0))
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return None
 
     def _keep_alive(self):
         try:

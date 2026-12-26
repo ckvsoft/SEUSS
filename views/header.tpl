@@ -2,6 +2,7 @@
 <header>
     <img src="{{base_path}}/static/images/logo-seuss.png" alt="SEUSS" id="logo">
     <h1>{{title}}</h1>
+    <span class="instance-label instance-{{get('instance_mode','unknown')}}">{{get('instance_label','SEUSS')}}</span>
     <nav>
         <ul>
             <li><a href="{{base_path}}/">[ Status ]</a></li>

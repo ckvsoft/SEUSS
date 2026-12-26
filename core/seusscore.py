@@ -704,6 +704,16 @@ class SEUSS:
                 else None),
             "manual_feedin": manual_feedin,
             "grid_demand": grid_demand,
+            "system_name": (
+                essunit.get_system_name()
+                if essunit is not None and hasattr(
+                    essunit, "get_system_name") else None),
+            "ess_unit_id": (
+                getattr(essunit, "unit_id", None)
+                if essunit is not None else None),
+            "observation_only": bool(
+                self._is_observation_mode(essunit))
+            if essunit is not None else False,
             "loss_15m_w": _roll15.get("loss_w"),
             "efficiency_15m_pct": _roll15.get("efficiency_pct"),
             "loss_60m_w": _roll60.get("loss_w"),
