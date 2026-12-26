@@ -77,7 +77,7 @@ On a Cerbo GX the filesystem is mounted read-only
 
 ## Docker (server / NAS)
 
-SEUSS also runs as a Docker container on any always-on host (server, NAS, …) and talks to the GX over MQTT — locally (`use_vrm: false`, GX LAN IP) or via VRM (`use_vrm: true`). The repo ships a production compose file (`docker-compose.yml`, image built from the repo `Dockerfile`) and an observation-only variant for test instances (`docker-compose.observation.yml`, refuses to start unless every enabled ESS unit is `only_observation`).
+SEUSS also runs as a Docker container on any always-on host (server, NAS, …) and talks to the GX over MQTT — locally (`use_vrm: false`, GX LAN IP) or via VRM (`use_vrm: true`). The repo ships a production compose file (`docker-compose.yml`, image built from the repo `Dockerfile`).
 
 ```
 mkdir -p data/logs data/state
