@@ -1,7 +1,7 @@
-# SEUSS test/observation container.
+# SEUSS production container (server / NAS).
 # Production installs on VenusOS stay with scripts/seuss_install.sh --
-# this image exists so SEUSS logic can run (in observation mode)
-# against a live Victron without touching a device filesystem.
+# this image runs SEUSS against a live Victron over MQTT (locally or
+# via VRM) without touching a device filesystem.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -16,8 +16,4 @@ COPY . .
 
 EXPOSE 5000
 
-# docker/observation_entrypoint.py refuses to start a *controlling*
-# SEUSS when SEUSS_OBSERVATION_ONLY=1 but the mounted config has an
-# enabled ESS unit without only_observation. Without that env var it
-# simply execs seuss.py.
-ENTRYPOINT ["python", "docker/observation_entrypoint.py"]
+ENTRYPOINT ["python", "seuss.py"]
