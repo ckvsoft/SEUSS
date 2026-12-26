@@ -629,6 +629,12 @@ class SetpointKeeper:
             })
             info = client.publish(
                 self._keepalive_topic, payload=payload, qos=1)
+            # Settings values are not pushed to existing subscribers
+            # on change (verified live for SystemName/Hub4Mode: only
+            # a per-topic R request makes the bridge answer), so poll
+            # the system name each tick -- the reply lands in _latest.
+            client.publish(
+                "R/" + self._system_name_topic[2:], payload="", qos=0)
             if info.rc != 0:
                 self.logger.log.warning(
                     f"keeper keepalive rc={info.rc}")
