@@ -174,12 +174,15 @@ curl -s http://<QNAP-LAN-IP>:5001/api/battery | python3 -c \
 docker compose ps
 docker compose logs -f seuss
 docker compose restart seuss
-# update: re-download the zip (step 2), keep data/ untouched, then:
-docker compose up -d --build
+# update (no manual file copying - the script backs up config+status
+# to ./backups/<timestamp>/, downloads the branch, preserves data/,
+# rebuilds and health-checks):
+./scripts/seuss_docker_update.sh prod
 ```
 
 Persistent data in `data/` (`config.json`, `state/status.json`,
-`logs/`) survives recreation. Back it up before updates.
+`logs/`) survives recreation and is never touched by the update
+script.
 
 ## 7. Rollback (read before first start)
 
