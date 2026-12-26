@@ -137,18 +137,50 @@ class Victron(ESSUnit):
             # with the Venus >= 3.50 requirement.
             self.set_hands_off()
 
+    _system_name_cache = {}  # unit_id -> (name|None, monotonic ts)
+
     def get_system_name(self):
-        """Venus system name via the keeper's live store (peek only:
-        never spawns a keeper from a read-only path). None if the
-        setting is empty/unset or no keeper exists."""
+        """Venus system name (Settings/SystemSetup/SystemName).
+
+        Fast path: the keeper's live store (peek only -- never spawns
+        a keeper from a read-only path). Fallback for runs without a
+        keeper (observation/hands-off): a throttled one-shot read
+        via the regular subscribe_multiple flow (the same flush the
+        main subscription uses; a lone subscribe + R request gets
+        no answer via VRM). Cached 10 min per unit, including empty
+        results, so an unset name costs one slow read per 10 min
+        instead of one per cycle."""
         try:
             keeper = peek_keeper(
                 self.unit_id, getattr(self, "device_type", "vebus"))
             if keeper is not None and hasattr(keeper, "get_system_name"):
-                return keeper.get_system_name()
+                name = keeper.get_system_name()
+                if name:
+                    return name
         except Exception:
             pass
-        return None
+        uid = getattr(self, "unit_id", None)
+        if not uid:
+            return None
+        _now = time.monotonic()
+        _cached = self._system_name_cache.get(uid)
+        if _cached is not None and (_now - _cached[1]) < 600.0:
+            return _cached[0]
+        name = None
+        try:
+            subs = Subscribers()
+            topic = (f"System:N/{uid}/settings/0/Settings/SystemSetup/"
+                     f"SystemName")
+            with MqttClient(self.mqtt_config) as mqtt:
+                if mqtt.subscribe_multiple(subs, [topic]) == 0:
+                    raw = subs.get('System', 'SystemName')
+                    value = self._process_result(raw)
+                    if isinstance(value, str) and value.strip():
+                        name = value.strip()
+        except Exception:
+            name = None
+        self._system_name_cache[uid] = (name, _now)
+        return name
 
     def get_max_discharge_power_config(self):
         """The configured restore value for the SD discharge gate
