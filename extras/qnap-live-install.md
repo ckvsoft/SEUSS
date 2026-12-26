@@ -171,6 +171,13 @@ docker compose restart seuss
 ./scripts/seuss_docker_update.sh main   # stable; use dev only for tests
 ```
 
+Automatic updates are possible the same way: the script exits
+immediately when the branch tree is unchanged, so it is safe to
+run daily from a timer/cron (Linux examples in
+`extras/docker-autoupdate/`). On the QNAP, verify any cron entry
+survives a reboot before relying on it; keep auto-updates on
+`main` for this live system.
+
 Persistent data in `data/` (`config.json`, `state/status.json`,
 `logs/`) survives recreation and is never touched by the update
 script.

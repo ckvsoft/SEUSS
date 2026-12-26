@@ -89,6 +89,8 @@ Ports and mounts are env-driven (`.env` next to the compose file): `SEUSS_BIND_I
 
 Behind a reverse proxy under a subpath (e.g. Traefik `PathPrefix(/seuss)`), set `SEUSS_BASE_PATH=/seuss` in `.env`: routes, template asset/API URLs and the same-port websocket candidate then carry the prefix. Route the whole prefix to the web port **without** stripping it (SEUSS serves below the prefix itself), and route `<prefix>/ws` to the websocket port for live updates.
 
+Updates: run `./scripts/seuss_docker_update.sh [dev|main]` (default `main`) from the installation directory — it backs up config/status to `./backups/<timestamp>/`, preserves `data/`, rebuilds and health-checks. With no code changes it exits immediately, so it is safe to run from a daily timer/cron (examples in `extras/docker-autoupdate/`; use `main` for live systems, `dev` only for testing).
+
 **Migrating from a VenusOS-local install:** copy `config.json` (and `status.json` if you want your statistics/history) from `/data/seuss` on the GX into `./data/`, set `log_file_path` to `/app/logs/seuss.log` and the ESS unit to the GX LAN IP (or VRM). **First stop the SEUSS service on the Venus** (daemontools service under `/service/…`) — two SEUSS instances must never control the same ESS at the same time. Start the container, verify Web UI/API/log, then disable the Venus service autostart (service symlink / `rc.local` entry) once the Docker instance is proven.
 
 ## Configuration
