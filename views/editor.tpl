@@ -5,8 +5,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Config Editor</title>
-    <link rel="stylesheet" type="text/css" href="/static/styles.css">
-    <link rel="shortcut icon" href="/static/favicon.ico" />
+    <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
+    <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
 </head>
 
 <body>

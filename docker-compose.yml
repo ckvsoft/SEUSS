@@ -27,6 +27,9 @@ services:
       # on one host each page must dial ITS OWN published port or it
       # falls back to another instance's live data).
       SEUSS_PUBLIC_WS_PORT: "${SEUSS_WS_HOST_PORT:-8765}"
+      # Optional reverse-proxy subpath (e.g. /seuss behind Traefik on a
+      # shared domain); empty = classic root deployment.
+      SEUSS_BASE_PATH: "${SEUSS_BASE_PATH:-}"
       # Uncomment ONLY together with only_observation: true units in
       # the config (observation/test instance; the entrypoint guard
       # refuses to start otherwise). Production control: leave unset.

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Status Info</title>
     <link rel="stylesheet" type="text/css" href="static/styles.css">
-    <link rel="shortcut icon" href="/static/favicon.ico" />
+    <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
 </head>
 <body>
     % include('header', title='Status')
@@ -130,7 +130,7 @@
         const pagePort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
         const publicWsPort = {{get('public_ws_port', 8765)}};
         const wsCandidates = [
-            `${protocol}//${host}:${pagePort}/ws`,
+            `${protocol}//${host}:${pagePort}{{base_path}}/ws`,
             `${protocol}//${host}:${publicWsPort}`,
         ];
         let wsCandidateIndex = 0;
@@ -310,7 +310,7 @@
 
         function updateCharts() {
             console.log('fetch /get_charts');
-            fetch('/get_charts')  // Unified API endpoint
+            fetch('{{base_path}}/get_charts')  // Unified API endpoint
                 .then(response => response.json())  // Parse JSON response
                 .then(data => {
                     if (data.today_chart !== undefined) {
@@ -359,7 +359,7 @@
             };
             const sendFeedin = () => {
                 const watts = parseInt(feedinSlider.value, 10);
-                fetch('/api/feedin', {
+                fetch('{{base_path}}/api/feedin', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ watts: watts })
@@ -403,7 +403,7 @@
             var panel = document.getElementById('grid-demand-panel');
             var maxDischarge = document.getElementById('maxDischargeLimit');
             if (!panel && !maxDischarge) return;
-            fetch('/api/battery')
+            fetch('{{base_path}}/api/battery')
                 .then(function (r) { return r.json(); })
                 .then(function (d) {
                     if (maxDischarge) {

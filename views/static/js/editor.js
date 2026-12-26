@@ -1,3 +1,6 @@
+// Basis-Pfad der Seite (leer im Root-Betrieb, z. B. /seuss hinter Reverse-Proxy)
+const BASE_PATH = window.location.pathname.replace(/\/(editor|stats|logview)$/, '');
+
 function showNotification(message, color) {
     const notification = document.createElement('div');
     notification.className = 'notification';
@@ -51,7 +54,7 @@ function clearGroup(elem) {
 }
 
 function addConfigEntry(paramName) {
-    fetch('/add_config_entry', {
+    fetch(BASE_PATH + '/add_config_entry', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -336,7 +339,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function sendForm(formData) {
         return new Promise(function (resolve, reject) {
-            fetch('/save_config', {
+            fetch(BASE_PATH + '/save_config', {
                 method: 'POST',
                 body: formData
             })
@@ -357,7 +360,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function waitUntilServerOnline(responseData) {
         // Führe eine GET-Anfrage an die "/check_is_online"-Route durch
-        fetch('/check_is_online')
+        fetch(BASE_PATH + '/check_is_online')
             .then(function (response) {
                 if (!response.ok) {
                     throw new Error('Bad server response');

@@ -63,6 +63,20 @@ def _public_ws_port():
     return port if 1 <= port <= 65535 else 8765
 
 
+def _base_path():
+    """URL prefix when SEUSS sits behind a reverse proxy subpath.
+
+    Empty (default) = classic root deployment. Set SEUSS_BASE_PATH=/seuss
+    (compose passes it from .env) to serve everything below /seuss --
+    routes, template URLs and the same-port websocket candidate then
+    all carry the prefix, while the SEUSS_PUBLIC_WS_PORT direct-port
+    candidate keeps working for plain LAN access to the prefixed path.
+    """
+    raw = (os.environ.get("SEUSS_BASE_PATH", "") or "").strip()
+    if raw in ("", "/"):
+        return ""
+    return "/" + raw.strip("/")
+
 class SEUSSWeb:
     def __init__(self):
         # Erstelle die Bottle-App und integriere Socket.IO
@@ -97,6 +111,8 @@ class SEUSSWeb:
         self._hour_state_observations = {}
         self._log_seeded = False
 
+        self.base_path = _base_path()
+
         # Routen einrichten
         self.setup_routes()
 
@@ -114,21 +130,27 @@ class SEUSSWeb:
     def serve_static(self, filename):
         return static_file(filename, root=self.static_dir)
 
+    def _root_redirect(self):
+        redirect(self.base_path + '/')
+
     def setup_routes(self):
-        self.app.route('/', method='GET', callback=self.index)
-        self.app.route('/editor', method='GET', callback=self.editor)
-        self.app.route('/logview', method='GET', callback=self.logview)
-        self.app.route('/stats', method='GET', callback=self.stats)
-        self.app.route('/save_config', method='POST', callback=self.save_config_route)
-        self.app.route('/static/<filename:path>', method='GET', callback=self.serve_static)
-        self.app.route('/download_log', method='POST', callback=self.download_log)
-        self.app.route('/update_log', method='GET', callback=self.update_log)
-        self.app.route('/check_is_online', method='GET', callback=self.check_is_online)
-        self.app.route('/add_config_entry', method='POST', callback=self.add_config_entry)
-        self.app.route('/get_charts', method='GET', callback=self.get_charts)
-        self.app.route('/api/prices', method='GET', callback=self.api_prices)
-        self.app.route('/api/battery', method='GET', callback=self.api_battery)
-        self.app.route('/api/feedin', method='POST', callback=self.api_feedin_set)
+        b = self.base_path
+        if b:
+            self.app.route(b, method='GET', callback=self._root_redirect)
+        self.app.route(b + '/', method='GET', callback=self.index)
+        self.app.route(b + '/editor', method='GET', callback=self.editor)
+        self.app.route(b + '/logview', method='GET', callback=self.logview)
+        self.app.route(b + '/stats', method='GET', callback=self.stats)
+        self.app.route(b + '/save_config', method='POST', callback=self.save_config_route)
+        self.app.route(b + '/static/<filename:path>', method='GET', callback=self.serve_static)
+        self.app.route(b + '/download_log', method='POST', callback=self.download_log)
+        self.app.route(b + '/update_log', method='GET', callback=self.update_log)
+        self.app.route(b + '/check_is_online', method='GET', callback=self.check_is_online)
+        self.app.route(b + '/add_config_entry', method='POST', callback=self.add_config_entry)
+        self.app.route(b + '/get_charts', method='GET', callback=self.get_charts)
+        self.app.route(b + '/api/prices', method='GET', callback=self.api_prices)
+        self.app.route(b + '/api/battery', method='GET', callback=self.api_battery)
+        self.app.route(b + '/api/feedin', method='POST', callback=self.api_feedin_set)
 
     def add_config_entry(self):
         param_name = request.json.get('param_name')
@@ -269,7 +291,7 @@ class SEUSSWeb:
                 "economic": None,
                 "timestamp": None,
             }
-        state["prices_url"] = "/api/prices"
+        state["prices_url"] = self.base_path + "/api/prices"
         response.content_type = 'application/json'
         return json.dumps(state)
 
@@ -748,7 +770,7 @@ class SEUSSWeb:
 
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
-                        public_ws_port=_public_ws_port(),
+                        public_ws_port=_public_ws_port(), base_path=self.base_path,
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
                             self.config, "grid_tariff_enabled", False)))
@@ -761,7 +783,7 @@ class SEUSSWeb:
 
         log_content = reader.get_log_data_for_frontend(not hide_debug)
 
-        return template('logview', log_content=log_content, hide_debug=hide_debug)
+        return template('logview', log_content=log_content, hide_debug=hide_debug, base_path=self.base_path)
 
     def stats(self):
         """
@@ -1285,7 +1307,7 @@ class SEUSSWeb:
             })(),
         }
 
-        return template('stats', stats=stats_data,
+        return template('stats', stats=stats_data, base_path=self.base_path,
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port())
 
@@ -2078,7 +2100,7 @@ class SEUSSWeb:
             config['ess_unit'][0]['unit_id'] = Config.find_venus_unique_id()
         config = Utils.decode_passwords_from_base64(config)
         json_object = json.dumps(config, indent=2)
-        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names,
+        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path,
                         economic_mode=economic_mode,
                         root=self.view_path)
 

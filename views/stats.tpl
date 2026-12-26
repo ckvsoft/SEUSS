@@ -6,8 +6,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Statistics</title>
-    <link rel="stylesheet" type="text/css" href="/static/styles.css">
-    <link rel="shortcut icon" href="/static/favicon.ico" />
+    <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
+    <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
     <style>
         /*
          * Stats page layout. The global body uses
@@ -969,7 +969,7 @@
             const wsPagePort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
             const publicWsPort = {{get('public_ws_port', 8765)}};
             const wsCandidates = [
-                wsProtocol + '//' + wsHost + ':' + wsPagePort + '/ws',
+                wsProtocol + '//' + wsHost + ':' + wsPagePort + '{{base_path}}/ws',
                 wsProtocol + '//' + wsHost + ':' + publicWsPort,
             ];
             let wsCandidateIndex = 0;
