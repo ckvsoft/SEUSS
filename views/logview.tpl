@@ -5,7 +5,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Log Viewer</title>
+    <title>{{get('instance_label','SEUSS')}} — Log Viewer</title>
     <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
     <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
 

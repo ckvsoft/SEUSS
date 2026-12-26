@@ -137,6 +137,19 @@ class Victron(ESSUnit):
             # with the Venus >= 3.50 requirement.
             self.set_hands_off()
 
+    def get_system_name(self):
+        """Venus system name via the keeper's live store (peek only:
+        never spawns a keeper from a read-only path). None if the
+        setting is empty/unset or no keeper exists."""
+        try:
+            keeper = peek_keeper(
+                self.unit_id, getattr(self, "device_type", "vebus"))
+            if keeper is not None and hasattr(keeper, "get_system_name"):
+                return keeper.get_system_name()
+        except Exception:
+            pass
+        return None
+
     def get_max_discharge_power_config(self):
         """The configured restore value for the SD discharge gate
         (ess_unit max_discharge_power; -1 = unlimited)."""

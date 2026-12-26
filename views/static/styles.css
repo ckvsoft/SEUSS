@@ -257,6 +257,20 @@ nav a {
     cursor: pointer;
  }
 
+.instance-label {
+  display: inline-block;
+  margin-left: 0.5em;
+  padding: 0.15em 0.6em;
+  border-radius: 1em;
+  font-size: 0.75em;
+  font-weight: 700;
+  vertical-align: middle;
+  background: #666;
+  color: #fff;
+}
+.instance-label.instance-live { background: #1a7f37; }
+.instance-label.instance-observation { background: #b25e09; }
+
 #logo {
   width: 150px;
   height: auto;

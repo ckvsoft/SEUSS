@@ -134,6 +134,43 @@ class SEUSSWeb:
     def _root_redirect(self):
         redirect(self.base_path + '/')
 
+    def _instance_info(self):
+        """(label, mode, unit_id) identifying THIS SEUSS instance in
+        the UI: Venus system name when published (ess-state mirror),
+        else the short portal id; mode live/observation from the
+        deployment (env guard or ess_unit only_observation flags) --
+        the Venus itself cannot know the observer's intent."""
+        state = self._ess_state or {}
+        uid = state.get("ess_unit_id") or None
+        sysname = state.get("system_name") or None
+        units = []
+        try:
+            units = [u for u in (self.config.ess_units or [])
+                     if isinstance(u, dict) and u.get("enabled", True)]
+        except Exception:
+            units = []
+        if not uid and units:
+            live = [u for u in units if not u.get("only_observation")]
+            uid = (live or units)[0].get("unit_id")
+        if os.environ.get("SEUSS_OBSERVATION_ONLY") == "1":
+            obs = True
+        elif state.get("observation_only") is not None:
+            obs = bool(state.get("observation_only"))
+        else:
+            obs = bool(units) and all(
+                u.get("only_observation") for u in units)
+        if obs:
+            mode = "observation"
+        elif units or uid or state:
+            mode = "live"
+        else:
+            mode = "unknown"
+        identity = sysname or (
+            f"…{str(uid)[-4:]}" if uid else "SEUSS")
+        mode_label = {"live": "Live", "observation": "Observation"}.get(
+            mode, "SEUSS")
+        return f"{identity} · {mode_label}", mode, uid
+
     def setup_routes(self):
         # Dual-mount when a base path is set: the same routes exist
         # under the prefix (reverse proxy) AND at the root (plain LAN
@@ -298,6 +335,11 @@ class SEUSSWeb:
                 "economic": None,
                 "timestamp": None,
             }
+        _ilabel, _imode, _iuid = self._instance_info()
+        state["instance_label"] = _ilabel
+        state["instance_mode"] = _imode
+        if _iuid and not state.get("ess_unit_id"):
+            state["ess_unit_id"] = _iuid
         state["prices_url"] = self.base_path + "/api/prices"
         response.content_type = 'application/json'
         return json.dumps(state)
@@ -778,6 +820,7 @@ class SEUSSWeb:
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port(), base_path=self.base_path,
+                        instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
                             self.config, "grid_tariff_enabled", False)))
@@ -790,7 +833,7 @@ class SEUSSWeb:
 
         log_content = reader.get_log_data_for_frontend(not hide_debug)
 
-        return template('logview', log_content=log_content, hide_debug=hide_debug, base_path=self.base_path)
+        return template('logview', log_content=log_content, hide_debug=hide_debug, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1])
 
     def stats(self):
         """
@@ -1314,7 +1357,7 @@ class SEUSSWeb:
             })(),
         }
 
-        return template('stats', stats=stats_data, base_path=self.base_path,
+        return template('stats', stats=stats_data, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port())
 
@@ -2107,7 +2150,7 @@ class SEUSSWeb:
             config['ess_unit'][0]['unit_id'] = Config.find_venus_unique_id()
         config = Utils.decode_passwords_from_base64(config)
         json_object = json.dumps(config, indent=2)
-        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path,
+        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         economic_mode=economic_mode,
                         root=self.view_path)
 
