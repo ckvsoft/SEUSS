@@ -348,7 +348,7 @@
                                 formatted_text = display_labels.get(field_key, " ".join(word.capitalize() for word in field_key.split("_"))) + additional
                                 %>
                                 <div class="cfg-row" data-cap-only="{{ '1' if cap_only else '0' }}" {{ !('style="display:none;"' if economic_mode and cap_only else '') }}>
-                                <label class="tooltip" for="prices:{{ field_key }}" title="{{ title }}">{{ formatted_text }}</label>{{ '' if isinstance(field_value, bool) else '<br/>' }}
+                                <label class="tooltip" for="prices:{{ field_key }}" title="{{ title }}">{{ formatted_text }}</label>{{! '' if isinstance(field_value, bool) else '<br/>' }}
                                 % if isinstance(field_value, bool):
                                     <input type="hidden" id="prices:{{ field_key }}_hidden" name="prices:{{ field_key }}" value="off">
                                     <input type="checkbox" id="prices:{{ field_key }}" name="prices:{{ field_key }}" {{ 'checked' if field_value == True else '' }}><br/>
