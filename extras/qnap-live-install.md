@@ -64,8 +64,20 @@ start. Keep the service key `seuss` unchanged.
 
 ## 3. Config: from the friend's actual system (owner-only step)
 
-Create `data/config.json` on the QNAP (chmod 600), fresh from the
-SEUSS template defaults plus the friend's real values:
+Preferred source is the friend's **old SEUSS** — he knows what it
+does and what he configured there. If its `config.json` (and
+`status.json` for history) still exists (e.g. on his Venus under
+`/data/seuss/` or wherever the old instance ran), copy those two
+files host-to-host to the QNAP `data/` directory and adapt only
+the connection fields (step 3, first bullet) plus
+`log_file_path: /app/logs/seuss.log`. His old settings (markets,
+panels, tariffs, strategy) are authoritative — do not overwrite
+them with values from other installations or from our server
+observation.
+
+Only if no old-SEUSS config is available: create `data/config.json`
+fresh on the QNAP (chmod 600) from the SEUSS template defaults
+plus the friend's real values:
 
 - `ess_unit[0]` (the one enabled unit):
   - **Preferred local connection** (QNAP and GX on the same LAN):
@@ -117,9 +129,16 @@ wanted). Options to confirm with him:
 
 Do not silently pick one — this is the friend's operating policy.
 
-Fresh start has no consumption history: the economic forecast
-uses the flat average until >=3 complete days exist, then the
-hourly median profile. That is expected for the first days.
+Fresh start (no old status) has no consumption history: the
+economic forecast uses the flat average until >=3 complete days
+exist, then the hourly median profile. If the old SEUSS
+`status.json` was copied above, the profile/statistics continue
+seamlessly. Our server observation data is **not** required for
+the live instance: only as an optional seed (`state/status.json`)
+if the friend's old SEUSS has no status history left — and its
+`decisions.jsonl` journal is an analysis archive only (SEUSS
+runtime never reads it). Do not mix observation data into a live
+start whose old-SEUSS status exists.
 
 ## 4. Start
 
