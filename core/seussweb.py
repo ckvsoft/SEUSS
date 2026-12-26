@@ -67,10 +67,11 @@ def _base_path():
     """URL prefix when SEUSS sits behind a reverse proxy subpath.
 
     Empty (default) = classic root deployment. Set SEUSS_BASE_PATH=/seuss
-    (compose passes it from .env) to serve everything below /seuss --
-    routes, template URLs and the same-port websocket candidate then
-    all carry the prefix, while the SEUSS_PUBLIC_WS_PORT direct-port
-    candidate keeps working for plain LAN access to the prefixed path.
+    (compose passes it from .env) for a reverse-proxy subpath: routes
+    are then dual-mounted (root AND prefix, so plain LAN access keeps
+    working), template URLs and the same-port websocket candidate
+    carry the prefix, while the SEUSS_PUBLIC_WS_PORT direct-port
+    candidate keeps working for plain LAN access.
     """
     raw = (os.environ.get("SEUSS_BASE_PATH", "") or "").strip()
     if raw in ("", "/"):
@@ -134,23 +135,29 @@ class SEUSSWeb:
         redirect(self.base_path + '/')
 
     def setup_routes(self):
-        b = self.base_path
-        if b:
-            self.app.route(b, method='GET', callback=self._root_redirect)
-        self.app.route(b + '/', method='GET', callback=self.index)
-        self.app.route(b + '/editor', method='GET', callback=self.editor)
-        self.app.route(b + '/logview', method='GET', callback=self.logview)
-        self.app.route(b + '/stats', method='GET', callback=self.stats)
-        self.app.route(b + '/save_config', method='POST', callback=self.save_config_route)
-        self.app.route(b + '/static/<filename:path>', method='GET', callback=self.serve_static)
-        self.app.route(b + '/download_log', method='POST', callback=self.download_log)
-        self.app.route(b + '/update_log', method='GET', callback=self.update_log)
-        self.app.route(b + '/check_is_online', method='GET', callback=self.check_is_online)
-        self.app.route(b + '/add_config_entry', method='POST', callback=self.add_config_entry)
-        self.app.route(b + '/get_charts', method='GET', callback=self.get_charts)
-        self.app.route(b + '/api/prices', method='GET', callback=self.api_prices)
-        self.app.route(b + '/api/battery', method='GET', callback=self.api_battery)
-        self.app.route(b + '/api/feedin', method='POST', callback=self.api_feedin_set)
+        # Dual-mount when a base path is set: the same routes exist
+        # under the prefix (reverse proxy) AND at the root (plain LAN
+        # access keeps working exactly as before -- http://host:5002/
+        # and /api/... stay valid, frontend URLs carry the prefix
+        # either way and resolve through the prefixed mount).
+        prefixes = [""] + ([self.base_path] if self.base_path else [])
+        for b in prefixes:
+            if b:
+                self.app.route(b, method='GET', callback=self._root_redirect)
+            self.app.route(b + '/', method='GET', callback=self.index)
+            self.app.route(b + '/editor', method='GET', callback=self.editor)
+            self.app.route(b + '/logview', method='GET', callback=self.logview)
+            self.app.route(b + '/stats', method='GET', callback=self.stats)
+            self.app.route(b + '/save_config', method='POST', callback=self.save_config_route)
+            self.app.route(b + '/static/<filename:path>', method='GET', callback=self.serve_static)
+            self.app.route(b + '/download_log', method='POST', callback=self.download_log)
+            self.app.route(b + '/update_log', method='GET', callback=self.update_log)
+            self.app.route(b + '/check_is_online', method='GET', callback=self.check_is_online)
+            self.app.route(b + '/add_config_entry', method='POST', callback=self.add_config_entry)
+            self.app.route(b + '/get_charts', method='GET', callback=self.get_charts)
+            self.app.route(b + '/api/prices', method='GET', callback=self.api_prices)
+            self.app.route(b + '/api/battery', method='GET', callback=self.api_battery)
+            self.app.route(b + '/api/feedin', method='POST', callback=self.api_feedin_set)
 
     def add_config_entry(self):
         param_name = request.json.get('param_name')
