@@ -1138,6 +1138,24 @@ class SEUSSWeb:
         if not isinstance(forecast_hourly_today, list) or len(forecast_hourly_today) != 24:
             forecast_hourly_today = [0] * 24
 
+        # Display-only smoothing of the frozen forecast curve: the
+        # per-hour cloud-cover factors make it jump hour to hour.
+        # 3-point moving average, rescaled to the original daily
+        # total so the chart neither gains nor loses energy. Stored
+        # forecast values and all control calculations are untouched.
+        if any(forecast_hourly_today):
+            _orig_total = sum(forecast_hourly_today)
+            _smoothed = []
+            for _i in range(24):
+                _lo = max(0, _i - 1)
+                _hi = min(23, _i + 1)
+                _smoothed.append(
+                    sum(forecast_hourly_today[_lo:_hi + 1]) / (_hi - _lo + 1))
+            _sm_total = sum(_smoothed)
+            if _sm_total > 0:
+                _f = _orig_total / _sm_total
+                forecast_hourly_today = [v * _f for v in _smoothed]
+
         pv_hour_today_dict = sm.get_data(
             "powerconsumption", "pv_wh_by_hour_today"
         ) or {}
