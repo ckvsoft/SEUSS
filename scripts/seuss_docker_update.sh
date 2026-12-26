@@ -122,7 +122,11 @@ if [ -f "$ROOT/.env" ]; then
     _p=$(grep -E '^SEUSS_HOST_PORT=' "$ROOT/.env" | tail -n 1 | cut -d= -f2-)
     [ -n "$_p" ] && PORT="$_p"
 fi
-URL_CHECK="http://${HOST}:${PORT}/api/battery"
+_bp=""
+if [ -f "$ROOT/.env" ]; then
+    _bp=$(grep -E '^SEUSS_BASE_PATH=' "$ROOT/.env" | tail -n 1 | cut -d= -f2-)
+fi
+URL_CHECK="http://${HOST}:${PORT}${_bp}/api/battery"
 echo "health check: $URL_CHECK"
 _ok=0
 _i=0

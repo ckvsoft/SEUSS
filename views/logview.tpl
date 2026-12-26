@@ -6,8 +6,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Log Viewer</title>
-    <link rel="stylesheet" type="text/css" href="/static/styles.css">
-    <link rel="shortcut icon" href="/static/favicon.ico" />
+    <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
+    <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
 
 </head>
 
@@ -29,7 +29,7 @@
         <button onclick="manualRefresh()">Manuelles Refresh</button>
         <button onclick="downloadLog()">Download Log</button>
 
-        <form id="download-form" action="/download_log" method="post">
+        <form id="download-form" action="{{base_path}}/download_log" method="post">
         </form>
     </div>
 
@@ -60,7 +60,7 @@
             const paramString = param ? 'true' : 'false';
 
             // Füge den Parameter zur URL hinzu
-            const url = `/update_log?hide_debug=${paramString}`;
+            const url = `{{base_path}}/update_log?hide_debug=${paramString}`;
 
             fetch(url)
                 .then(response => {
