@@ -126,10 +126,6 @@ class Victron(ESSUnit):
             self.logger.log.info(
                 f"ESS Unit {self._name} is in observation mode: "
                 f"charge/discharge writes locked.")
-            # Silence any existing keeper (peek only, never creates):
-            # a keeper created earlier (manual overlay test) must not
-            # keep publishing setpoints after the toggle to observation.
-            self.set_hands_off()
         elif not enabled_value:
             self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
             self.logger.log.info(f"ESS Unit {self._name} has been disabled.")
@@ -437,25 +433,15 @@ class Victron(ESSUnit):
         grid import setpoint, so the demand cap cannot be enforced there.
         Returns True when the values reached the keeper.
         """
-        if getattr(self, "only_observation", False):
-            # Observation must never spawn a keeper for the limiter:
-            # a fresh keeper starts in HOLD and would publish grid
-            # setpoints onto the foreign ESS (verified live: with an
-            # active limiter in the observation config, the keeper
-            # held the friend's battery out of supply while his heat
-            # pump drew from grid at 70 % SOC). Push only to an
-            # already-existing keeper (e.g. from an explicit manual
-            # overlay test); otherwise this is a no-op. Live units
-            # are unaffected.
-            keeper = peek_keeper(
-                self.unit_id, getattr(self, "device_type", "vebus"))
-            if keeper is not None:
-                try:
-                    keeper.set_demand_control(
-                        hard_limit_w, charge_target_w, shaving,
-                        shaving_cap_w)
-                except Exception:
-                    pass
+        if getattr(self, "only_observation", False) and not (
+                hard_limit_w or charge_target_w or shaving
+                or shaving_cap_w):
+            # Pure reset (all zero/off) in observation mode: never
+            # create the keeper just to tell it "off" -- creating it
+            # would start its thread in HOLD and begin publishing
+            # grid setpoints. An ACTIVE limiter (hard > 0 etc.) is
+            # setpoint regulation and remains allowed (see
+            # _observation_blocked scope note).
             return True
         if self._hub4_decision():
             self._keeper().set_demand_control(
