@@ -164,6 +164,14 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     # that silently overwrote last year's same-yday
                     # entry every January.
                     self.energy_costs_by_day[self._today_iso()] = total_cost
+                    # Shadow twin (comparison only): mirror today's
+                    # running shadow total like the active cost above.
+                    shadow_total = (
+                        sum(self.energy_costs_shadow_by_hour.values())
+                        if self.energy_costs_shadow_by_hour else None)
+                    if shadow_total is not None:
+                        self.energy_costs_shadow_by_day[
+                            self._today_iso()] = shadow_total
 
                     pv = self.handler.get_power("PV_POWER") or 0
 
@@ -248,6 +256,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'battery_power': self.P_DC_consumption_Battery,
                             'costs': cost,
                             'total_costs_today': total_cost,
+                            'total_shadow_costs_today': shadow_total,
                             'pv': pv,
                             'pv_stale': pv_stale,
                             'pv_estimate': pv_estimate,

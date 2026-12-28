@@ -355,11 +355,22 @@ class PowerConsumptionBase:
         self.last_dc_value = 0
         self.last_time = None   # Last timestamp (seconds since epoch)
         self.current_price = 0
+        # Shadow-tariff current price (comparison only, e.g. spot
+        # next to an active zone tariff). None = shadow off/never
+        # fed -> no shadow costs accumulate. Fed by seusscore from
+        # the shadow item list each cycle.
+        self.current_shadow_price = None
 
         self.hourly_wh = 0          # Consumption for the current hour in kWh
         self.hour_grid_wh = 0
         self.energy_costs_by_hour = {}
         self.energy_costs_by_day = {}    # ISO-date-keyed: "2026-04-27" -> €
+        # Parallel shadow-tariff accounting (same grid Wh at shadow
+        # prices): the monthly stats page shows what the SAME imports
+        # would have cost under the shadow tariff -- the difference
+        # is the price-only saving of the active tariff.
+        self.energy_costs_shadow_by_hour = {}
+        self.energy_costs_shadow_by_day = {}
         self.consumption_wh_by_day = {}  # ISO-date-keyed daily totals (Wh)
         self.grid_wh_by_day = {}
         self.grid_export_wh_by_day = {}
@@ -482,6 +493,13 @@ class PowerConsumptionBase:
         # to crash update() via float(None).
         if current_price is not None:
             self.current_price = current_price
+
+    def set_shadow_current_price(self, current_price):
+        # Shadow counterpart of set_current_price: keep the last
+        # known shadow price on transient None (no item covering
+        # "now"); stays None until the shadow feed delivers once.
+        if current_price is not None:
+            self.current_shadow_price = current_price
 
     @staticmethod
     def _today_iso():
@@ -625,6 +643,7 @@ class PowerConsumptionBase:
         self._session_pending_flip_until = None
 
         energy_costs_by_hour = self.statsmanager.get_data("powerconsumption", "energy_costs_by_hour")
+        energy_costs_shadow_by_hour = self.statsmanager.get_data("powerconsumption", "energy_costs_shadow_by_hour")
 
         # All `*_by_day` dicts are now keyed by ISO-date. Earlier builds
         # used tm_yday integers, which silently overwrote across years.
@@ -642,6 +661,7 @@ class PowerConsumptionBase:
         raw_battery_discharge = self.statsmanager.get_data("powerconsumption", "battery_discharge_wh_by_day") or {}
         raw_loss = self.statsmanager.get_data("powerconsumption", "loss_wh_by_day") or {}
         raw_imbalance = self.statsmanager.get_data("powerconsumption", "imbalance_wh_by_day") or {}
+        raw_shadow_costs = self.statsmanager.get_data("powerconsumption", "energy_costs_shadow_by_day") or {}
         # Legacy throughput dict, used as fallback if the new split
         # dicts haven't been populated yet (first load after upgrade).
         raw_battery_throughput = self.statsmanager.get_data("powerconsumption", "battery_throughput_wh_by_day") or {}
@@ -661,6 +681,11 @@ class PowerConsumptionBase:
         }
         self.imbalance_wh_by_day = {
             k: v for k, v in raw_imbalance.items()
+            if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
+        }
+        # Shadow costs are a new field -- ISO keys only, like loss.
+        self.energy_costs_shadow_by_day = {
+            k: v for k, v in raw_shadow_costs.items()
             if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
         }
         # If neither split dict has data but the legacy throughput dict
@@ -716,6 +741,8 @@ class PowerConsumptionBase:
             f"Loaded battery_discharge_wh_by_day: {self.battery_discharge_wh_by_day}")
 
         self.energy_costs_by_hour = energy_costs_by_hour if energy_costs_by_hour else {}
+        self.energy_costs_shadow_by_hour = (
+            energy_costs_shadow_by_hour if energy_costs_shadow_by_hour else {})
         current_hour_grid_wh = self.statsmanager.get_data("powerconsumption", "current_hour_grid_wh")
         if current_hour_grid_wh and current_hour_grid_wh[1] == self.current_hour:
             self.hour_grid_wh = current_hour_grid_wh[0]
@@ -725,6 +752,8 @@ class PowerConsumptionBase:
     def save_data(self, logging=False):
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_hour", self.energy_costs_by_hour, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_day", self.energy_costs_by_day, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","energy_costs_shadow_by_hour", self.energy_costs_shadow_by_hour, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","energy_costs_shadow_by_day", self.energy_costs_shadow_by_day, save_data=False)
         # New per-day history dicts.
         self.statsmanager.set_status_data("powerconsumption","consumption_wh_by_day", self.consumption_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","grid_wh_by_day", self.grid_wh_by_day, save_data=False)
@@ -841,6 +870,11 @@ class PowerConsumptionBase:
 
         total_cost = sum(self.energy_costs_by_hour.values())
         self.energy_costs_by_day[yesterday_iso] = round(total_cost, 4)
+        # Seal the shadow day only if shadow prices were fed that day
+        # (an absent entry means "no shadow data", never a fake 0 €).
+        if self.energy_costs_shadow_by_hour:
+            self.energy_costs_shadow_by_day[yesterday_iso] = round(
+                sum(self.energy_costs_shadow_by_hour.values()), 4)
         self.consumption_wh_by_day[yesterday_iso] = round(self.daily_wh, 2)
         self.grid_wh_by_day[yesterday_iso] = round(self.daily_grid_wh, 2)
         self.grid_export_wh_by_day[yesterday_iso] = round(self.daily_grid_export_wh, 2)
@@ -854,6 +888,7 @@ class PowerConsumptionBase:
 
         # Reset the per-hour cost bucket for the new day.
         self.energy_costs_by_hour = {}
+        self.energy_costs_shadow_by_hour = {}
 
         # Trim history dicts to the configured retention window. We do
         # this once per day right after the rotation so old entries
@@ -886,6 +921,7 @@ class PowerConsumptionBase:
 
         history_dicts = [
             self.energy_costs_by_day,
+            self.energy_costs_shadow_by_day,
             self.consumption_wh_by_day,
             self.grid_wh_by_day,
             self.grid_export_wh_by_day,
@@ -1222,6 +1258,11 @@ class PowerConsumptionBase:
         )
 
         self.energy_costs_by_hour[str(self.current_hour)] = (self.hour_grid_wh / 1000) * float(self.current_price or 0)
+        # Shadow twin: same running hour grid energy at the shadow
+        # price (only while a shadow price has ever been fed).
+        if self.current_shadow_price is not None:
+            self.energy_costs_shadow_by_hour[str(self.current_hour)] = (
+                self.hour_grid_wh / 1000) * float(self.current_shadow_price or 0)
 
         # Mirror today's running totals into the per-day history dicts
         # so the stats page can render "today" without waiting for the
@@ -1238,6 +1279,9 @@ class PowerConsumptionBase:
         self.loss_wh_by_day[today_iso] = round(self.daily_loss_wh, 2)
         self.imbalance_wh_by_day[today_iso] = round(self.daily_imbalance_wh, 2)
         self.energy_costs_by_day[today_iso] = round(sum(self.energy_costs_by_hour.values()), 4)
+        if self.energy_costs_shadow_by_hour:
+            self.energy_costs_shadow_by_day[today_iso] = round(
+                sum(self.energy_costs_shadow_by_hour.values()), 4)
 
         # Bestimme aktuelle Stunde und Tag
         current_hour = time.localtime(timestamp).tm_hour

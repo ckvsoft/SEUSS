@@ -176,6 +176,7 @@
          data-today-battery-charge="{{ stats['today']['battery_charge_wh'] }}"
          data-today-battery-discharge="{{ stats['today']['battery_discharge_wh'] }}"
          data-today-cost="{{ stats['today']['cost_eur'] }}"
+          data-today-shadow-cost="{{ stats['today']['shadow_cost_eur'] }}"
          data-today-cycles="{{ stats['today']['cycles'] }}"
          data-today-rte="{{ stats['today']['rte_pct'] }}"
          data-today-loss="{{ stats['today']['loss_wh'] }}"
@@ -195,6 +196,7 @@
          data-yesterday-battery-charge="{{ stats['yesterday']['battery_charge_wh'] }}"
          data-yesterday-battery-discharge="{{ stats['yesterday']['battery_discharge_wh'] }}"
          data-yesterday-cost="{{ stats['yesterday']['cost_eur'] }}"
+          data-yesterday-shadow-cost="{{ stats['yesterday']['shadow_cost_eur'] }}"
          data-yesterday-cycles="{{ stats['yesterday']['cycles'] }}"
          data-yesterday-rte="{{ stats['yesterday']['rte_pct'] }}"
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
@@ -214,6 +216,7 @@
          data-week-battery-charge="{{ stats['week']['battery_charge_wh'] }}"
          data-week-battery-discharge="{{ stats['week']['battery_discharge_wh'] }}"
          data-week-cost="{{ stats['week']['cost_eur'] }}"
+          data-week-shadow-cost="{{ stats['week']['shadow_cost_eur'] }}"
          data-week-cycles="{{ stats['week']['cycles'] }}"
          data-week-rte="{{ stats['week']['rte_pct'] }}"
          data-week-loss="{{ stats['week']['loss_wh'] }}"
@@ -233,6 +236,7 @@
          data-month-battery-charge="{{ stats['month']['battery_charge_wh'] }}"
          data-month-battery-discharge="{{ stats['month']['battery_discharge_wh'] }}"
          data-month-cost="{{ stats['month']['cost_eur'] }}"
+          data-month-shadow-cost="{{ stats['month']['shadow_cost_eur'] }}"
          data-month-cycles="{{ stats['month']['cycles'] }}"
          data-month-rte="{{ stats['month']['rte_pct'] }}"
          data-month-loss="{{ stats['month']['loss_wh'] }}"
@@ -252,6 +256,7 @@
          data-year-battery-charge="{{ stats['year']['battery_charge_wh'] }}"
          data-year-battery-discharge="{{ stats['year']['battery_discharge_wh'] }}"
          data-year-cost="{{ stats['year']['cost_eur'] }}"
+          data-year-shadow-cost="{{ stats['year']['shadow_cost_eur'] }}"
          data-year-cycles="{{ stats['year']['cycles'] }}"
          data-year-rte="{{ stats['year']['rte_pct'] }}"
          data-year-loss="{{ stats['year']['loss_wh'] }}"
@@ -362,6 +367,36 @@
             <div class="value">
                 <span id="tile-cost"
                       title="{{ '{:.4f}'.format(active['cost_eur']) }} ¢">{{ "{:.4f}".format(active['cost_eur'] / 100.0) }}</span>
+                <span class="unit">€</span>
+            </div>
+        </div>
+
+        <div class="stats-tile cost"
+             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market). Price difference on actual imports -- no re-simulation of battery behaviour.">
+            <div class="label">Shadow Cost</div>
+            <div class="value">
+                <span id="tile-shadow-cost">
+% if active.get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(active['shadow_cost_eur'] / 100.0) }}
+% else:
+—
+% end
+                </span>
+                <span class="unit">€</span>
+            </div>
+        </div>
+
+        <div class="stats-tile cost"
+             title="Shadow cost minus actual cost: positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
+            <div class="label">Saved vs Shadow</div>
+            <div class="value">
+                <span id="tile-saved-shadow">
+% if active.get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(active['saved_vs_shadow_eur'] / 100.0) }}
+% else:
+—
+% end
+                </span>
                 <span class="unit">€</span>
             </div>
         </div>
@@ -659,6 +694,40 @@
                 <td title="{{ '{:.4f}'.format(stats['today']['cost_eur']) }} ¢">{{ "{:.4f}".format(stats['today']['cost_eur'] / 100.0) }} €</td>
                 <td title="{{ '{:.4f}'.format(stats['yesterday']['cost_eur']) }} ¢">{{ "{:.4f}".format(stats['yesterday']['cost_eur'] / 100.0) }} €</td>
             </tr>
+            <tr>
+                <td>Grid cost (shadow tariff)</td>
+                <td>
+% if stats['today'].get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(stats['today']['shadow_cost_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+                <td>
+% if stats['yesterday'].get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(stats['yesterday']['shadow_cost_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+            </tr>
+            <tr>
+                <td>Saved vs shadow (+ = active cheaper)</td>
+                <td>
+% if stats['today'].get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(stats['today']['saved_vs_shadow_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+                <td>
+% if stats['yesterday'].get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(stats['yesterday']['saved_vs_shadow_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+            </tr>
         </tbody>
     </table>
 
@@ -931,6 +1000,30 @@
                     tileCost.textContent = (costRaw / 100.0).toFixed(4);
                     tileCost.setAttribute('title', costRaw.toFixed(4) + ' ¢');
                 }
+                // Shadow twin + saving (shadow − actual; + = active
+                // tariff was cheaper). 'None' attr = no shadow data.
+                const shadowRaw = parseFloat(get('shadow-cost'));
+                const tileShadowCost = document.getElementById('tile-shadow-cost');
+                const tileSavedShadow = document.getElementById('tile-saved-shadow');
+                if (tileShadowCost) {
+                    if (isNaN(shadowRaw)) {
+                        tileShadowCost.textContent = '—';
+                        tileShadowCost.setAttribute('title', '');
+                    } else {
+                        tileShadowCost.textContent = (shadowRaw / 100.0).toFixed(4);
+                        tileShadowCost.setAttribute('title', shadowRaw.toFixed(4) + ' ¢');
+                    }
+                }
+                if (tileSavedShadow) {
+                    if (isNaN(shadowRaw)) {
+                        tileSavedShadow.textContent = '—';
+                        tileSavedShadow.setAttribute('title', '');
+                    } else {
+                        const savedRaw = shadowRaw - costRaw;
+                        tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                        tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual)');
+                    }
+                }
 
                 tabs.forEach(t => {
                     if (t.getAttribute('data-range') === range) {
@@ -1031,6 +1124,22 @@
                         if (tileCost) {
                             tileCost.textContent = (data.total_costs_today / 100.0).toFixed(4);
                             tileCost.setAttribute('title', data.total_costs_today.toFixed(4) + ' \u00a2');
+                        }
+                    }
+                }
+                if (typeof data.total_shadow_costs_today === 'number') {
+                    grid.setAttribute('data-today-shadow-cost', data.total_shadow_costs_today);
+                    if (isTodayActive()) {
+                        const tileShadowCost = document.getElementById('tile-shadow-cost');
+                        const tileSavedShadow = document.getElementById('tile-saved-shadow');
+                        if (tileShadowCost) {
+                            tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
+                            tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
+                        }
+                        if (tileSavedShadow && typeof data.total_costs_today === 'number') {
+                            const savedRaw = data.total_shadow_costs_today - data.total_costs_today;
+                            tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                            tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');
                         }
                     }
                 }
