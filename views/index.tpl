@@ -25,7 +25,7 @@
 % if update_available:
             <span class="update-note"> — Update verfügbar: {{ latest_version }}</span>
 % end
-            <button id="seuss-update-btn" type="button">% if update_available:Update jetzt% else:Nach Update suchen% end</button>
+            <button id="seuss-update-btn" type="button">{{update_button_label}}</button>
             <span id="seuss-update-hint"></span>
             </p>
             <div class="legend-soc-container">
