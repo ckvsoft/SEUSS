@@ -1089,6 +1089,10 @@ class SEUSSWeb:
         costs_by_day = _get_dict("powerconsumption", "energy_costs_by_day")
         shadow_costs_by_day = _get_dict(
             "powerconsumption", "energy_costs_shadow_by_day")
+        batt_grid_cost_by_day = _get_dict(
+            "powerconsumption", "battery_grid_charge_cost_by_day")
+        batt_avoided_by_day = _get_dict(
+            "powerconsumption", "battery_avoided_cost_by_day")
         # Today's per-hour cost dicts (for covered-hours comparison
         # on the first shadow day, when the shadow feed started
         # mid-day: active cost must then only count the hours that
@@ -1240,6 +1244,14 @@ class SEUSSWeb:
                     costs_by_day.get(iso_date, 0) or 0),
                 "covered_cost_eur": _covered_v,
                 "shadow_full": _shadow_full,
+                # Battery benefit vs direct grid (cents; None until
+                # benefit accounting has a day): avoided discharge
+                # value minus grid-charging cost, losses included.
+                "battery_benefit_eur": (
+                    (batt_avoided_by_day.get(iso_date) or 0)
+                    - (batt_grid_cost_by_day.get(iso_date, 0) or 0)
+                    if batt_avoided_by_day.get(iso_date) is not None
+                    else None),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1341,6 +1353,16 @@ class SEUSSWeb:
                             costs_by_day.get(today_iso, 0) or 0)
                 _saved_sum = _shadow_sum - _covered_active
                 _covered_cost = _covered_active
+            _batt_keys = [
+                k for k in (batt_avoided_by_day or {})
+                if isinstance(k, str) and start_iso <= k <= end_iso]
+            _benefit_sum = None
+            if _batt_keys:
+                _benefit_sum = (
+                    sum((batt_avoided_by_day.get(k, 0) or 0)
+                        for k in _batt_keys)
+                    - sum((batt_grid_cost_by_day.get(k, 0) or 0)
+                          for k in _batt_keys))
             # Full-scope flag for the range: every day with active
             # cost data in range also has shadow data (today counts
             # via the retro computation).
@@ -1364,6 +1386,7 @@ class SEUSSWeb:
                 "saved_vs_shadow_eur": _saved_sum,
                 "covered_cost_eur": _covered_cost,
                 "shadow_full": _shadow_full_range,
+                "battery_benefit_eur": _benefit_sum,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),

@@ -275,6 +275,9 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'costs': cost,
                             'total_costs_today': total_cost,
                             'total_shadow_costs_today': shadow_total,
+                            'battery_benefit_today': round(
+                                (getattr(self, 'daily_battery_avoided_cost', 0.0) or 0.0)
+                                - (getattr(self, 'daily_battery_grid_charge_cost', 0.0) or 0.0), 4),
                             'shadow_today_retro': retro_shadow_total is not None,
                             'active_costs_shadow_hours_today': shadow_covered_active,
                             'pv': pv,

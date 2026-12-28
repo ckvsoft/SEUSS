@@ -179,6 +179,7 @@
           data-today-shadow-cost="{{ stats['today']['shadow_cost_eur'] }}"
           data-today-saved="{{ stats['today']['saved_vs_shadow_eur'] }}"
           data-today-covered-cost="{{ stats['today']['covered_cost_eur'] }}"
+          data-today-battery-benefit="{{ stats['today']['battery_benefit_eur'] }}"
          data-today-cycles="{{ stats['today']['cycles'] }}"
          data-today-rte="{{ stats['today']['rte_pct'] }}"
          data-today-loss="{{ stats['today']['loss_wh'] }}"
@@ -201,6 +202,7 @@
           data-yesterday-shadow-cost="{{ stats['yesterday']['shadow_cost_eur'] }}"
           data-yesterday-saved="{{ stats['yesterday']['saved_vs_shadow_eur'] }}"
           data-yesterday-covered-cost="{{ stats['yesterday']['covered_cost_eur'] }}"
+          data-yesterday-battery-benefit="{{ stats['yesterday']['battery_benefit_eur'] }}"
          data-yesterday-cycles="{{ stats['yesterday']['cycles'] }}"
          data-yesterday-rte="{{ stats['yesterday']['rte_pct'] }}"
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
@@ -223,6 +225,7 @@
           data-week-shadow-cost="{{ stats['week']['shadow_cost_eur'] }}"
           data-week-saved="{{ stats['week']['saved_vs_shadow_eur'] }}"
           data-week-covered-cost="{{ stats['week']['covered_cost_eur'] }}"
+          data-week-battery-benefit="{{ stats['week']['battery_benefit_eur'] }}"
          data-week-cycles="{{ stats['week']['cycles'] }}"
          data-week-rte="{{ stats['week']['rte_pct'] }}"
          data-week-loss="{{ stats['week']['loss_wh'] }}"
@@ -245,6 +248,7 @@
           data-month-shadow-cost="{{ stats['month']['shadow_cost_eur'] }}"
           data-month-saved="{{ stats['month']['saved_vs_shadow_eur'] }}"
           data-month-covered-cost="{{ stats['month']['covered_cost_eur'] }}"
+          data-month-battery-benefit="{{ stats['month']['battery_benefit_eur'] }}"
          data-month-cycles="{{ stats['month']['cycles'] }}"
          data-month-rte="{{ stats['month']['rte_pct'] }}"
          data-month-loss="{{ stats['month']['loss_wh'] }}"
@@ -267,6 +271,7 @@
           data-year-shadow-cost="{{ stats['year']['shadow_cost_eur'] }}"
           data-year-saved="{{ stats['year']['saved_vs_shadow_eur'] }}"
           data-year-covered-cost="{{ stats['year']['covered_cost_eur'] }}"
+          data-year-battery-benefit="{{ stats['year']['battery_benefit_eur'] }}"
          data-year-cycles="{{ stats['year']['cycles'] }}"
          data-year-rte="{{ stats['year']['rte_pct'] }}"
          data-year-loss="{{ stats['year']['loss_wh'] }}"
@@ -420,6 +425,21 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                 <span id="tile-saved-shadow" style="{{ 'color:#2e9e2e;' if active.get('saved_vs_shadow_eur') is not None and active['saved_vs_shadow_eur'] >= 0 else ('color:#d33;' if active.get('saved_vs_shadow_eur') is not None else '') }}">
 % if active.get('saved_vs_shadow_eur') is not None:
 {{ "{:+.4f}".format(active['saved_vs_shadow_eur'] / 100.0) }}
+% else:
+—
+% end
+                </span>
+                <span class="unit">€</span>
+            </div>
+        </div>
+
+        <div class="stats-tile cost"
+             title="Battery benefit vs buying everything directly from the grid: discharged energy valued at the price at discharge time (avoided cost) minus grid-charged energy valued at charge-time prices (PV surplus charging counts 0). Round-trip losses are included implicitly (you charge more than you discharge). Positive = battery use paid off, negative = direct grid would have been cheaper.">
+            <div class="label">Battery Benefit</div>
+            <div class="value">
+                <span id="tile-battery-benefit" style="{{ 'color:#2e9e2e;' if active.get('battery_benefit_eur') is not None and active['battery_benefit_eur'] >= 0 else ('color:#d33;' if active.get('battery_benefit_eur') is not None else '') }}">
+% if active.get('battery_benefit_eur') is not None:
+{{ "{:+.4f}".format(active['battery_benefit_eur'] / 100.0) }}
 % else:
 —
 % end
@@ -733,6 +753,23 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                 <td>
 % if stats['yesterday'].get('shadow_cost_eur') is not None:
 {{ "{:.4f}".format(stats['yesterday']['shadow_cost_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+            </tr>
+            <tr>
+                <td>Battery benefit vs direct grid (+ = battery paid off)</td>
+                <td{{! ' style="color:#2e9e2e"' if stats['today'].get('battery_benefit_eur') is not None and stats['today']['battery_benefit_eur'] >= 0 else (' style="color:#d33"' if stats['today'].get('battery_benefit_eur') is not None else '')}}>
+% if stats['today'].get('battery_benefit_eur') is not None:
+{{ "{:+.4f}".format(stats['today']['battery_benefit_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+                <td{{! ' style="color:#2e9e2e"' if stats['yesterday'].get('battery_benefit_eur') is not None and stats['yesterday']['battery_benefit_eur'] >= 0 else (' style="color:#d33"' if stats['yesterday'].get('battery_benefit_eur') is not None else '')}}>
+% if stats['yesterday'].get('battery_benefit_eur') is not None:
+{{ "{:+.4f}".format(stats['yesterday']['battery_benefit_eur'] / 100.0) }} €
 % else:
 —
 % end
@@ -1073,6 +1110,19 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                         tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual, covered days/hours only)');
                     }
                 }
+                const tileBatteryBenefit = document.getElementById('tile-battery-benefit');
+                if (tileBatteryBenefit) {
+                    const benefitRaw = parseFloat(get('battery-benefit'));
+                    if (isNaN(benefitRaw)) {
+                        tileBatteryBenefit.textContent = '—';
+                        tileBatteryBenefit.style.color = '';
+                        tileBatteryBenefit.setAttribute('title', '');
+                    } else {
+                        tileBatteryBenefit.textContent = (benefitRaw >= 0 ? '+' : '') + (benefitRaw / 100.0).toFixed(4);
+                        tileBatteryBenefit.style.color = benefitRaw >= 0 ? '#2e9e2e' : '#d33';
+                        tileBatteryBenefit.setAttribute('title', benefitRaw.toFixed(4) + ' ¢ (avoided discharge value − grid charging cost)');
+                    }
+                }
 
                 tabs.forEach(t => {
                     if (t.getAttribute('data-range') === range) {
@@ -1216,6 +1266,18 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                             tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
                             tileSavedShadow.style.color = savedRaw >= 0 ? '#2e9e2e' : '#d33';
                             tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');
+                        }
+                    }
+                }
+                if (typeof data.battery_benefit_today === 'number') {
+                    grid.setAttribute('data-today-battery-benefit', data.battery_benefit_today);
+                    if (isTodayActive()) {
+                        const tileBatteryBenefit = document.getElementById('tile-battery-benefit');
+                        if (tileBatteryBenefit) {
+                            const benefitRaw = data.battery_benefit_today;
+                            tileBatteryBenefit.textContent = (benefitRaw >= 0 ? '+' : '') + (benefitRaw / 100.0).toFixed(4);
+                            tileBatteryBenefit.style.color = benefitRaw >= 0 ? '#2e9e2e' : '#d33';
+                            tileBatteryBenefit.setAttribute('title', benefitRaw.toFixed(4) + ' \u00a2 (avoided discharge value \u2212 grid charging cost)');
                         }
                     }
                 }
