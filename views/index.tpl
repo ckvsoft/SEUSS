@@ -23,10 +23,10 @@
             <p id="datetime">Current date and time: -</p>
             <p>Version: {{ version }}
 % if update_available:
-            <span class="update-note"> — Update verfügbar: {{ latest_version }}
-            <button id="seuss-update-btn" type="button">Update jetzt</button>
-            <span id="seuss-update-hint"></span></span>
+            <span class="update-note"> — Update verfügbar: {{ latest_version }}</span>
 % end
+            <button id="seuss-update-btn" type="button">% if update_available:Update jetzt% else:Nach Update suchen% end</button>
+            <span id="seuss-update-hint"></span>
             </p>
             <div class="legend-soc-container">
                 <div id="legend_svg">
@@ -480,10 +480,15 @@
                 fetch('{{base_path}}/api/update', { method: 'POST' })
                     .then(function (r) { return r.json(); })
                     .then(function (d) {
-                        if (hint) hint.textContent = d.status === 'queued'
-                            ? ' Update angefordert – wird auf dem Host ausgefuehrt, Seite ist kurz nicht erreichbar.'
-                            : (' Fehler: ' + (d.message || 'unbekannt'));
-                        if (d.status !== 'queued') updBtn.disabled = false;
+                        if (d.status === 'queued') {
+                            if (hint) hint.textContent = ' Update angefordert – wird auf dem Host ausgefuehrt, Seite ist kurz nicht erreichbar.';
+                        } else if (d.status === 'current') {
+                            if (hint) hint.textContent = ' Bereits aktuell (' + (d.latest_version || '') + ').';
+                            updBtn.disabled = false;
+                        } else {
+                            if (hint) hint.textContent = ' Fehler: ' + (d.message || d.detail || 'unbekannt');
+                            updBtn.disabled = false;
+                        }
                     })
                     .catch(function () {
                         if (hint) hint.textContent = ' Fehler beim Anfordern';

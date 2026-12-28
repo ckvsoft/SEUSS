@@ -90,15 +90,16 @@ def _version_tuple(v):
         return (0,)
 
 
-def _latest_version():
-    """Neuste SEUSS-Version (dev-Branch auf GitHub), 1 h gecached.
+def _latest_version(force=False):
+    """Neuste SEUSS-Version (dev-Branch auf GitHub), 10 min gecached.
 
     Faellt bei Netzwerk-/Parse-Fehlern still auf den letzten bekannten
     Wert (oder None) zurueck - die Statusseite darf dadurch nie
-    blockieren oder fehlerhaft werden.
+    blockieren oder fehlerhaft werden. force=True umgeht den Cache
+    (frischer Check auf Knopfdruck).
     """
     now = time.time()
-    if now - _LATEST_VERSION_CACHE["at"] < 3600:
+    if not force and now - _LATEST_VERSION_CACHE["at"] < 600:
         return _LATEST_VERSION_CACHE["value"]
     try:
         with urllib.request.urlopen(
@@ -115,8 +116,8 @@ def _latest_version():
     return _LATEST_VERSION_CACHE["value"]
 
 
-def _update_available():
-    latest = _latest_version()
+def _update_available(force=False):
+    latest = _latest_version(force=force)
     if not latest:
         return False, None
     return _version_tuple(latest) > _version_tuple(version.__version__), latest
@@ -374,6 +375,13 @@ class SEUSSWeb:
         die Datei, fuehrt das normale Update aus und loescht sie.
         """
         response.content_type = 'application/json'
+        _avail, _latest = _update_available(force=True)
+        if _latest is not None and not _avail:
+            return json.dumps({
+                "status": "current",
+                "latest_version": _latest,
+                "detail": "Bereits aktuell (" + version.__version__ + ").",
+            })
         try:
             status_path = os.environ.get('SEUSS_STATUS_PATH', '')
             if status_path:
@@ -445,6 +453,7 @@ class SEUSSWeb:
         if _iuid and not state.get("ess_unit_id"):
             state["ess_unit_id"] = _iuid
         state["prices_url"] = self.base_path + "/api/prices"
+        response.set_header('Cache-Control', 'no-store')
         _upd_avail, _latest = _update_available()
         state["version"] = version.__version__
         state["latest_version"] = _latest
@@ -925,6 +934,7 @@ class SEUSSWeb:
         except (TypeError, ValueError):
             feedin_max = 5000
 
+        response.set_header('Cache-Control', 'no-store')
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port(), base_path=self.base_path,
