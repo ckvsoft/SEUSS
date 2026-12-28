@@ -128,6 +128,17 @@ class SEUSS:
             items = Itemlist.create_item_list(
                 loader.load_data(self.config.use_second_day))
             if not items.get_current_list():
+                # One immediate retry: ENTSO-E in particular answers
+                # in bursts (a 15s timeout on a slow first response is
+                # common, the retry usually lands in ~1-3s). Without
+                # this the shadow stayed empty until the next hourly
+                # market run after a single transient failure.
+                self.logger.log.debug(
+                    f"Shadow market '{name}' empty -- one retry.")
+                time.sleep(3)
+                items = Itemlist.create_item_list(
+                    loader.load_data(self.config.use_second_day))
+            if not items.get_current_list():
                 self.logger.log.warning(
                     f"Shadow market '{name}' delivered no prices -- "
                     f"keeping previous shadow data (if any).")
