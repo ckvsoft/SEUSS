@@ -200,11 +200,15 @@ class Config(Singleton):
         # load. The monthly maximum 15-minute average can therefore never
         # exceed this -- that is the "never exceed" guarantee.
         "grid_demand_peak_limit_w": 10000.0,
-        # Soft target (W): the "bonus under 5 kW" tier. The CHARGE path
-        # always aims for it (grid-charging throttled so charge + house
-        # stays at/below this); the battery only shaves house peaks
-        # down to it when the soft tier below is enabled. 0 disables
-        # the soft cap (the hard limit still applies).
+        # Soft target (W): the "bonus under 5 kW" tier. While the
+        # bonus is still reachable this month (closed-block peak
+        # below this), the CHARGE path aims for it (grid-charging
+        # throttled so charge + house stays at/below this) and the
+        # battery shaves house peaks down to it when the soft tier
+        # below is enabled. Once a closed block has reached this
+        # target the bonus is gone: the charge cap falls away and
+        # charging may use up to the hard limit. 0 disables the
+        # soft tier entirely (the hard limit still applies).
         "grid_demand_peak_target_w": 5000.0,
         # Let the battery shave house peaks: when the load alone would
         # exceed the limit, discharge the difference. SOC cascade

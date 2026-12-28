@@ -296,6 +296,29 @@ def effective_shaving_cap_w(hard_w, soft_w, soft_enabled, soc_percent,
     return soft
 
 
+def effective_charge_cap_w(hard_w, soft_w, month_peak_w):
+    """
+    Effective CHARGE-path cap (W): the soft target while the bonus
+    is still reachable this month, else 0 (= off, only the hard
+    limit applies in the keeper).
+
+    The charge cap used to throttle grid-charging to the soft
+    target unconditionally -- even after a closed block had
+    already blown the soft tier for the month (peak >= target),
+    when staying under the soft target earns nothing and only
+    slows the refill. Same reachability rule as the shaving cap:
+    closed-block month peak below the soft target. Unknown month
+    peak -> 0 (no soft cap; the hard limit still applies).
+    """
+    try:
+        soft = float(soft_w or 0.0)
+        if soft <= 0.0 or month_peak_w is None:
+            return 0.0
+        return soft if float(month_peak_w) < soft else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def effective_soc_floor(config_floor_percent, venus_min_soc_percent):
     """
     Effective SOC floor (%) for a shaving tier: the higher of the
