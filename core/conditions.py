@@ -345,6 +345,40 @@ class Conditions:
                 lambda fh=future_high: self._calculate_discharge_conditions(fh)
         })
 
+        # PV headroom discharge (2026-12-28, owner request): the
+        # whole-phase bridge formula above can NEVER grant a
+        # discharge on a flat tariff -- worst-day bridge (~9 kWh) +
+        # reserve floor (~11 kWh) exceeds the pack (17.25 kWh), so
+        # the threshold sits above 100 % SOC. The pack then rides at
+        # 80-100 % while the next sunny day's surplus can only be
+        # exported. This rule is decoupled from the bridge math:
+        # once the SOC has touched the configured start threshold
+        # (pv_headroom_discharge_start_soc, 0 = off) on a day, every
+        # active discharge block may drain the pack down to the
+        # effective reserve boundary -- the SAME line the
+        # reserve-hold keeps, so the two can never seesaw (no
+        # discharge-to-65-then-grid-refill-to-70). Day-latched
+        # (persists across restarts, resets at midnight), so a
+        # discharge interrupted at e.g. 80 % resumes without waiting
+        # for the threshold again. Deliberately placed BEFORE the
+        # per-block loop: it is independent of the smart-discharge
+        # allow-set (draining to the boundary in whichever expensive
+        # block is active is the purpose, not an optimization). The
+        # boundary remains the hard stop -- the peak-shaving reserve
+        # is never touched, and while the SOC is below the boundary
+        # the reserve-refill charging condition keeps matching, so
+        # the "Abort discharge while charging is allowed" abort
+        # cannot conflict (both are never true at the same SOC).
+        self._pv_headroom_armed = self._pv_headroom_update_latch()
+        if self._pv_headroom_armed:
+            self.conditions_by_operation_mode["discharging"].update({
+                f"PV headroom discharge: SOC touched "
+                f"{float(getattr(self.config, 'pv_headroom_discharge_start_soc', 0) or 0):g}% "
+                f"today -> discharging PV surplus down to the reserve "
+                f"boundary":
+                    self._pv_headroom_discharge_active
+            })
+
         # Per-block "now active" conditions. When smart-discharge is
         # active and a block is NOT in the allow-set, we replace the
         # active-now check with a constant False so the block never
@@ -4006,6 +4040,93 @@ class Conditions:
         if full_wh <= 0:
             return False
         return current_wh > boundary_pct / 100.0 * full_wh
+
+    # ------------------------------------------------------------------
+    # PV headroom discharge (2026-12-28, owner request)
+    # ------------------------------------------------------------------
+
+    def _pv_headroom_update_latch(self):
+        """Refresh the day-latch: True once the SOC has touched the
+        configured start threshold today.
+
+        Persisted in StatsManager (ess_unit group) so a SEUSS restart
+        mid-discharge keeps the window open -- an interrupted run at
+        e.g. 80 % resumes in the next active discharge block instead
+        of waiting for the threshold again. The date key resets it
+        at midnight. The latch stays armed for the whole day (even
+        after the boundary was reached once): any energy ABOVE the
+        boundary can only have come from PV -- grid charging stops
+        at the scheduler target (= boundary) -- so selling it in a
+        discharge block is always the intended headroom case."""
+        start_pct = float(getattr(
+            self.config, "pv_headroom_discharge_start_soc", 0) or 0)
+        if start_pct <= 0:
+            return False
+        stats = getattr(self, "statsmanager", None)
+        today = datetime.now().strftime("%Y-%m-%d")
+        # set_status_data auto-writes the date_pv_headroom_armed key
+        # with today's date on every store, and rejects bool/string
+        # values -- the latch is therefore 1/0 (int).
+        stored_date = (
+            stats.get_data("ess_unit", "date_pv_headroom_armed")
+            if stats is not None else None)
+        armed = bool(
+            stored_date == today
+            and stats is not None
+            and stats.get_data("ess_unit", "pv_headroom_armed"))
+        if stored_date not in (None, today) and stats is not None:
+            # Stale latch from a previous day: clear (RAM-only, the
+            # re-dating is harmless -- armed stays 0 until the
+            # threshold is touched again).
+            stats.set_status_data(
+                "ess_unit", "pv_headroom_armed", 0, save_data=False)
+        try:
+            soc = float(self.essunit.get_soc())
+        except (TypeError, ValueError, AttributeError):
+            soc = None
+        if soc is not None and soc >= start_pct and not armed:
+            armed = True
+            if stats is not None:
+                stats.set_status_data(
+                    "ess_unit", "pv_headroom_armed", 1, save_data=True)
+            self.logger.log.info(
+                f"PV headroom discharge armed: SOC {soc:g}% touched the "
+                f"start threshold {start_pct:g}% -- today's PV surplus "
+                f"above the reserve boundary will be discharged in "
+                f"active discharge blocks.")
+        self._pv_headroom_armed = armed
+        return armed
+
+    def _pv_headroom_stop_percent(self):
+        """Effective stop line for the headroom discharge: the same
+        reserve boundary the normal discharge preserves and the
+        reserve-hold refills to (soft floor while the bonus is
+        reachable, else hard floor). No boundary configured
+        (tariff/shaving off) -> None: without a floor the headroom
+        rule stays off (never blindly drain toward the Venus
+        minimum)."""
+        return self._reserve_boundary_percent()
+
+    def _pv_headroom_discharge_active(self):
+        """Condition body: armed (day-latch) AND a discharge block
+        active NOW AND SOC above the stop boundary. The boundary is
+        the hard stop -- once reached, the reserve-hold keeps the
+        line, and below it the refill charging condition matches, so
+        this rule and the refill can never fight over the same SOC.
+        SOC unreadable -> False (never drain blind)."""
+        if not getattr(self, "_pv_headroom_armed", False):
+            return False
+        try:
+            soc = float(self.essunit.get_soc())
+        except (TypeError, ValueError, AttributeError):
+            return False
+        stop_pct = self._pv_headroom_stop_percent()
+        if stop_pct is None or soc <= stop_pct:
+            return False
+        for blk in self._discharge_blocks or []:
+            if blk.is_active_now():
+                return True
+        return False
 
     def _make_block_discharge_condition(self, blk, future_high):
         """Block-active condition gated by the NORMAL discharge
