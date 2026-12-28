@@ -85,6 +85,9 @@ class SEUSS:
         self.svs_thread_stop_flag = threading.Event()
         self.solardata = Solardata()
         self.items = Itemlist.create_item_list([])
+        # Persistent shadow-tariff Itemlist (display comparison only,
+        # see _load_shadow_items); created lazily on first use.
+        self._shadow_itemlist = None
         self.smartswitches = SmartSwitchesManager()
         self.smartswitches.turn_off_all()
         self.current_time = datetime.now()
@@ -111,43 +114,31 @@ class SEUSS:
 
     def _load_shadow_items(self):
         """Load the configured shadow market (config.shadow_market =
-        a markets[] entry name; empty = off) as a display-only item
-        list. Returns None when off or on any failure -- the chart
-        then simply draws without shadow bars."""
+        a markets[] entry name; empty = off) through the ORIGINAL
+        market machinery: a persistent second Itemlist instance run
+        via perform_update(primary_override=name) -- same refresh
+        triggers, backup-item retention and hourly collapse as the
+        active tariff, just no failback (shadow mode). Returns the
+        shadow item list, or None when off / never loaded. A failed
+        cycle keeps the previous shadow data (perform_update backup
+        semantics) and the next market run retries -- exactly like
+        the primary feed."""
         name = str(getattr(self.config, "shadow_market", "") or "").strip()
         if not name:
             return None
         try:
-            info = self.config.get_market_info(name)
-            if not info:
+            if not self.config.get_market_info(name):
                 self.logger.log.warning(
                     f"Shadow market '{name}' not found in markets -- "
                     f"shadow tariff off.")
                 return None
-            loader = GenericLoaderFactory.create_loader("spotmarket", info)
-            items = Itemlist.create_item_list(
-                loader.load_data(self.config.use_second_day))
+            if getattr(self, "_shadow_itemlist", None) is None:
+                self._shadow_itemlist = Itemlist.create_item_list([])
+            items = self._shadow_itemlist.perform_update(
+                self._shadow_itemlist, primary_override=name)
+            self._shadow_itemlist = items
             if not items.get_current_list():
-                # One immediate retry: ENTSO-E in particular answers
-                # in bursts (a 15s timeout on a slow first response is
-                # common, the retry usually lands in ~1-3s). Without
-                # this the shadow stayed empty until the next hourly
-                # market run after a single transient failure.
-                self.logger.log.debug(
-                    f"Shadow market '{name}' empty -- one retry.")
-                time.sleep(3)
-                items = Itemlist.create_item_list(
-                    loader.load_data(self.config.use_second_day))
-            if not items.get_current_list():
-                self.logger.log.warning(
-                    f"Shadow market '{name}' delivered no prices -- "
-                    f"keeping previous shadow data (if any).")
                 return None
-            # Same hourly-collapse the active tariff gets, so the
-            # comparison matches how that contract would bill.
-            if getattr(self.config, "tariff_resolution", "hourly") == "hourly":
-                Itemlist._collapse_quarters_to_hourly_average(items)
-            items.current_market_name = name
             return items
         except Exception as e:
             self.logger.log.warning(

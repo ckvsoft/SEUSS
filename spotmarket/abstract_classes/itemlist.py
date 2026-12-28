@@ -808,21 +808,28 @@ class Itemlist:
     # for use_second_day (one full day done, second day's data should be
     # arriving).
 
-    def perform_update(self, items):
+    def perform_update(self, items, primary_override=None):
         # Re-resolve the configured primary/failback market on every
         # update. Without this, an Itemlist instance constructed once
         # at startup keeps the original market names even after the
         # user switches markets in the web UI -- so the new market is
         # only picked up after a SEUSS restart.
-        new_primary = next(
+        # primary_override: shadow-tariff mode -- this instance loads
+        # the named market instead of the configured primary, with NO
+        # failback (a comparison feed must never silently become the
+        # active tariff; empty result keeps the backup items below,
+        # exactly like a primary outage).
+        new_primary = primary_override or next(
             (m['name'] for m in self._config.markets
              if m.get('primary', False) and m.get('enabled', False)),
             self.primary_market_name,
         )
-        new_failback = next(
-            (m['name'] for m in self._config.markets
-             if not m.get('primary', False) and m.get('enabled', False)),
-            self.failback_market_name,
+        new_failback = (
+            "DefaultFailbackMarket" if primary_override else next(
+                (m['name'] for m in self._config.markets
+                 if not m.get('primary', False) and m.get('enabled', False)),
+                self.failback_market_name,
+            )
         )
 
         market_changed = (
@@ -868,7 +875,16 @@ class Itemlist:
                 loader.load_data(self._config.use_second_day)
             )
 
-            if not updated_items.get_current_list():
+            if not updated_items.get_current_list() and primary_override:
+                # Shadow mode: no failback -- a comparison feed must
+                # never silently turn into another tariff. The backup
+                # items below are kept; the next update retries.
+                self._logger.log.warning(
+                    f"Shadow update with {self.primary_market_name} "
+                    f"not possible -- keeping previous shadow data "
+                    f"(if any), retry next cycle."
+                )
+            elif not updated_items.get_current_list():
                 self._logger.log.warning(
                     f"Update with {self.primary_market_name} not possible"
                 )
@@ -894,6 +910,11 @@ class Itemlist:
             items = updated_items
             if not items.get_current_list() and backup_items.get_current_list():
                 items = backup_items
+            # The freshly created list resolves its own market name
+            # from Config in __init__ -- label it with the market
+            # actually loaded here (primary, failback or shadow
+            # override), never the config-resolved default.
+            items.current_market_name = self.current_market_name
 
         # Apply the tariff resolution: when the user is on an hourly
         # tariff (the typical Austrian Awattar/Tibber retail contract)
