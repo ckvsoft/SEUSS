@@ -46,11 +46,15 @@ class StatsManager(Singleton):
     # VenusOS -- the historical <script dir>/status.json applies.
     file_path = os.environ.get("SEUSS_STATUS_PATH") or os.path.join(
         main_script_directory, 'status.json')
-    # SD-friendly flush debounce: updates land in the RAM cache
-    # immediately; the file is rewritten at most every 6 h and once on
-    # graceful shutdown. A power cut / restart costs the last minutes of
-    # STATS only -- the Victron keeps the system running regardless.
-    min_save_interval = 21600  # seconds
+    # Flush debounce: updates land in the RAM cache immediately; the
+    # file is rewritten at most every 5 minutes (the cadence the
+    # periodic save in PowerConsumption.update already uses, i.e.
+    # the pre-debounce behaviour of ~288 writes/day). The 6 h
+    # debounce tried in Oct 2026 (27bba34) proved too lossy: every
+    # restart discarded up to 6 h of unflushed day state (observed
+    # 2026-12-28: morning hours and a whole day seal lost across
+    # repeated deploys). Hour/day boundaries force-flush on top.
+    min_save_interval = 300  # seconds
     _last_save = 0.0
     _lock = threading.Lock()
 
