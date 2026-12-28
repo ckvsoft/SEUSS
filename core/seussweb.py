@@ -142,6 +142,13 @@ class SEUSSWeb:
         # Manual grid feed-in control (set by seusscore): callable
         # watts -> status-dict, bridging into the SetpointKeeper.
         self._feedin_control = None
+        # Live grid-demand tracker status (set by seusscore): callable
+        # -> tracker.get_status() dict. The ess-state snapshot only
+        # refreshes per evaluation cycle (5 min), which froze the
+        # running-quarter panel between cycles and made its jumps
+        # look wild; api_battery overlays these LIVE measured values
+        # (quarter average/elapsed/remaining, month peak) per request.
+        self._grid_demand_status_provider = None
         # RAM-only freeze of past hours' charge decisions (green/olive),
         # keyed by ISO-date -> {hour: color}. Without it the chart
         # re-paints HISTORY with the current marginal: hours that were
@@ -280,6 +287,14 @@ class SEUSSWeb:
         if callable(fn):
             self._feedin_control = fn
 
+    def set_grid_demand_status_provider(self, fn):
+        """Called by seusscore at startup: registers the callable
+        returning the LIVE GridDemandTracker status dict, so
+        api_battery can overlay the running quarter / month peak
+        fresh per request instead of the 5-minute cycle snapshot."""
+        if callable(fn):
+            self._grid_demand_status_provider = fn
+
     def set_ess_state(self, state):
         """Called by seusscore after every evaluation cycle. Keeps the
         latest decision + battery snapshot in RAM only, and records the
@@ -410,6 +425,20 @@ class SEUSSWeb:
                 "economic": None,
                 "timestamp": None,
             }
+        # Live-measured demand values over the cycle snapshot: the
+        # tracker is fed continuously by the MQTT thread, so quarter
+        # average / elapsed / remaining / month peak are read fresh
+        # here. The cycle-owned fields (limits, caps, gate) stay as
+        # published by the last evaluation.
+        if self._grid_demand_status_provider is not None:
+            try:
+                _live_gd = self._grid_demand_status_provider()
+            except Exception:
+                _live_gd = None
+            if isinstance(_live_gd, dict) and _live_gd:
+                _gd = dict(state.get("grid_demand") or {})
+                _gd.update(_live_gd)
+                state["grid_demand"] = _gd
         _ilabel, _imode, _iuid = self._instance_info()
         state["instance_label"] = _ilabel
         state["instance_mode"] = _imode

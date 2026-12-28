@@ -66,6 +66,16 @@ class SEUSS:
             self.seuss_web.set_feedin_control(self._set_manual_feedin)
         except Exception as e:
             self.logger.log.debug(f"feed-in control wiring failed: {e}")
+        # Live demand-tracker status for /api/battery (see
+        # SEUSSWeb.set_grid_demand_status_provider): resolves the
+        # current power-consumption instance per call because it is
+        # recreated per essunit.
+        try:
+            self.seuss_web.set_grid_demand_status_provider(
+                self._live_grid_demand_status)
+        except Exception as e:
+            self.logger.log.debug(
+                f"grid-demand live-status wiring failed: {e}")
         self.power_consumption_manager = PowerConsumptionManager()
         self.statsmanager = StatsManager()
         self.statsmanager.remove_unused_datagroups()
@@ -512,6 +522,18 @@ class SEUSS:
             return True, ""
         except Exception as e:
             return False, f"guard check failed: {e}"
+
+    def _live_grid_demand_status(self):
+        """Fresh GridDemandTracker status for the web layer (runs in
+        the bottle thread): running-quarter average/elapsed and the
+        month peak as measured right now by the MQTT feed thread --
+        unlike the ess-state snapshot, which only refreshes per
+        5-minute evaluation cycle."""
+        pc = self.power_consumption_manager.get_instance()
+        tracker = getattr(pc, "grid_demand", None)
+        if tracker is None:
+            return None
+        return tracker.get_status()
 
     def _set_manual_feedin(self, watts):
         """
