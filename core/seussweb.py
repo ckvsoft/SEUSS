@@ -366,6 +366,28 @@ class SEUSSWeb:
             return json.dumps({"status": "error", "message": str(e)})
 
 
+    def _update_request_path(self):
+        """Marker file the UI update button drops (see
+        api_update_request): in the state dir next to status.json
+        when SEUSS_STATUS_PATH is set (Docker), else data/state."""
+        status_path = os.environ.get('SEUSS_STATUS_PATH', '')
+        if status_path:
+            req_dir = os.path.dirname(os.path.abspath(status_path))
+        else:
+            req_dir = os.path.join(
+                self.main_script_directory, 'data', 'state')
+        return os.path.join(req_dir, 'update.requested')
+
+    def _update_requested(self):
+        """True while a UI update request is still pending pickup by
+        the host watcher (marker file present). Lets the status page
+        show the pending state persistently across reloads instead
+        of re-enabling the button every time."""
+        try:
+            return os.path.exists(self._update_request_path())
+        except Exception:
+            return False
+
     def api_update_request(self):
         """Update ueber die Weboberflaeche anfordern.
 
@@ -392,14 +414,8 @@ class SEUSSWeb:
                 "detail": "Bereits aktuell (" + version.__version__ + ").",
             })
         try:
-            status_path = os.environ.get('SEUSS_STATUS_PATH', '')
-            if status_path:
-                req_dir = os.path.dirname(os.path.abspath(status_path))
-            else:
-                req_dir = os.path.join(
-                    self.main_script_directory, 'data', 'state')
-            os.makedirs(req_dir, exist_ok=True)
-            req_path = os.path.join(req_dir, 'update.requested')
+            req_path = self._update_request_path()
+            os.makedirs(os.path.dirname(req_path), exist_ok=True)
             with open(req_path, 'w', encoding='utf-8') as fh:
                 fh.write(datetime.now().isoformat() + "\n")
             return json.dumps({
@@ -467,6 +483,7 @@ class SEUSSWeb:
         state["version"] = version.__version__
         state["latest_version"] = _latest
         state["update_available"] = bool(_upd_avail)
+        state["update_requested"] = self._update_requested()
         response.content_type = 'application/json'
         return json.dumps(state)
 
@@ -943,12 +960,14 @@ class SEUSSWeb:
         except (TypeError, ValueError):
             feedin_max = 5000
 
+        _upd_avail, _upd_latest = _update_available()
         response.set_header('Cache-Control', 'no-store')
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port(), base_path=self.base_path,
-                        update_available=_update_available()[0], latest_version=_update_available()[1],
-                        update_button_label=("Update jetzt" if _update_available()[0] else "Nach Update suchen"),
+                        update_available=_upd_avail, latest_version=_upd_latest,
+                        update_requested=self._update_requested(),
+                        update_button_label=("Update jetzt" if _upd_avail else "Nach Update suchen"),
                         instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
