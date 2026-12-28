@@ -2618,10 +2618,11 @@ class SEUSSWeb:
         # looked like thin spaghetti -- solid fills read clearly):
         # companion taller than the main bar = spot dearer that
         # hour, shorter = spot cheaper. While a shadow is active
-        # the main bar shrinks to 22px to make room for its companion.
+        # the main bar shrinks to 26px to make room for its slim
+        # (7px) companion -- wider companions crowd the price label.
         shadow_hour_avg, shadow_name = self._shadow_hour_averages(
             target_date)
-        main_bar_w = (width - 3) if not shadow_hour_avg else 22
+        main_bar_w = (width - 3) if not shadow_hour_avg else 26
         slice_width = main_bar_w / 4.0  # leave 3px gap between hour groups
         # SOC-target stop: when active this cycle (charge condition
         # "SOC target reached"), SEUSS cancels the day's remaining
@@ -2669,7 +2670,7 @@ class SEUSSWeb:
                 _sy = baseline_y - _sh if _sp >= 0 else baseline_y
                 shadow_svg = (
                     f'<rect x="{hour * width + main_bar_w + 2}" y="{_sy}" '
-                    f'width="11" height="{_sh}" '
+                    f'width="7" height="{_sh}" '
                     f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
                     f'stroke-width="1"/>'
                 )
@@ -2895,8 +2896,9 @@ class SEUSSWeb:
                 # Tall positive bar: label inside near the top. Use chart-text so
                 # the colour matches the theme (visible on both modes).
                 svg += (
-                    f'<text x="{hour * width + 15}" y="15" '
+                    f'<text x="{hour * width + main_bar_w / 2}" y="15" '
                     f'text-anchor="middle" font-size="10" '
+                    f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                     f'class="chart-text">{label_price}</text>'
                 )
             else:
@@ -2911,14 +2913,16 @@ class SEUSSWeb:
                 # deep ones.
                 if use_theme_text:
                     svg += (
-                        f'<text x="{hour * width + 15}" y="{y - 5}" '
+                        f'<text x="{hour * width + main_bar_w / 2}" y="{y - 5}" '
                         f'text-anchor="middle" font-size="10" '
+                        f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                         f'class="chart-text">{label_price}</text>'
                     )
                 else:
                     svg += (
-                        f'<text x="{hour * width + 15}" y="{y - 5}" '
+                        f'<text x="{hour * width + main_bar_w / 2}" y="{y - 5}" '
                         f'text-anchor="middle" font-size="10" '
+                        f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                         f'fill="{dominant_color}">{label_price}</text>'
                     )
 
