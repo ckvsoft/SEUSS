@@ -1097,6 +1097,35 @@ class SEUSSWeb:
             "powerconsumption", "energy_costs_shadow_by_hour")
         costs_by_hour_today = _get_dict(
             "powerconsumption", "energy_costs_by_hour")
+        # Retroactive FULL today-so-far shadow cost: both tariffs'
+        # hourly prices for today are known and the active per-hour
+        # costs are stored, so the shadow feed starting mid-day does
+        # not truncate today's comparison (user: "Gridkosten heute
+        # bis jetzt -- Schatten hätte gekostet bis jetzt?").
+        _shadow_today_full = None
+        try:
+            _shadow_items_rt = getattr(self, "shadow_market_items", None)
+            if _shadow_items_rt is not None \
+                    and _shadow_items_rt.get_current_list() \
+                    and costs_by_hour_today:
+                _act_today, _, _, _ = Itemlist.get_price_hour_lists(
+                    self.market_items.get_current_list())
+                _sh_today, _, _, _ = Itemlist.get_price_hour_lists(
+                    _shadow_items_rt.get_current_list())
+                _tot = 0.0
+                _seen = False
+                for _hs, _cost_c in costs_by_hour_today.items():
+                    _ap = _act_today.get(int(_hs)) \
+                        if str(_hs).lstrip("-").isdigit() else None
+                    _sp = _sh_today.get(int(_hs)) \
+                        if str(_hs).lstrip("-").isdigit() else None
+                    if _ap is not None and _sp is not None and float(_ap) > 0:
+                        _tot += (float(_cost_c or 0)) * (float(_sp) / float(_ap))
+                        _seen = True
+                if _seen:
+                    _shadow_today_full = _tot
+        except Exception:
+            _shadow_today_full = None
 
         # Skip-counter dict from the abort-condition tracking.
         skip_count_by_day = _get_dict("aborts", "skip_count_by_day")
@@ -1137,6 +1166,9 @@ class SEUSSWeb:
             mid-day), or None without shadow data."""
             if shadow_v is None:
                 return None
+            if iso_date == today_iso and _shadow_today_full is not None:
+                # Retrocomputed full day-so-far scope.
+                return active_v or 0
             if iso_date == today_iso and shadow_costs_by_hour:
                 return sum(
                     (costs_by_hour_today.get(h, 0) or 0)
@@ -1172,6 +1204,17 @@ class SEUSSWeb:
                 rte = discharge_wh / charge_wh * 100.0
             else:
                 rte = -1
+            _shadow_v = shadow_costs_by_day.get(iso_date)
+            if iso_date == today_iso and _shadow_today_full is not None:
+                _shadow_v = _shadow_today_full
+            # Covered-cost field: None when the retro full-day scope
+            # already equals the full day (today) -- the tile then
+            # shows the plain full-range Grid Cost, no sub-line.
+            _covered_v = _covered_for_day(
+                iso_date, _shadow_v,
+                costs_by_day.get(iso_date, 0) or 0)
+            if iso_date == today_iso and _shadow_today_full is not None:
+                _covered_v = None
             return {
                 "iso": iso_date,
                 "consumption_wh": consumption_by_day.get(iso_date, 0),
@@ -1185,13 +1228,11 @@ class SEUSSWeb:
                 # Shadow-tariff twin of cost_eur (same imports at
                 # shadow prices; None = no shadow data that day).
                 # saved = shadow - active: positive = active cheaper.
-                "shadow_cost_eur": shadow_costs_by_day.get(iso_date),
+                "shadow_cost_eur": _shadow_v,
                 "saved_vs_shadow_eur": _saved_for_day(
-                    iso_date, shadow_costs_by_day.get(iso_date),
+                    iso_date, _shadow_v,
                     costs_by_day.get(iso_date, 0) or 0),
-                "covered_cost_eur": _covered_for_day(
-                    iso_date, shadow_costs_by_day.get(iso_date),
-                    costs_by_day.get(iso_date, 0) or 0),
+                "covered_cost_eur": _covered_v,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1254,10 +1295,21 @@ class SEUSSWeb:
             _shadow_keys = [
                 k for k in (shadow_costs_by_day or {})
                 if isinstance(k, str) and start_iso <= k <= end_iso]
+            if _shadow_today_full is not None \
+                    and start_iso <= today_iso <= end_iso \
+                    and today_iso not in _shadow_keys:
+                _shadow_keys = _shadow_keys + [today_iso]
             _cost_sum = _sum_range(costs_by_day, start_iso, end_iso)
-            _shadow_sum = (
-                _sum_range(shadow_costs_by_day, start_iso, end_iso)
-                if _shadow_keys else None)
+            _shadow_sum = None
+            if _shadow_keys:
+                _shadow_sum = sum(
+                    (shadow_costs_by_day.get(k, 0) or 0)
+                    for k in _shadow_keys if k != today_iso)
+                if today_iso in _shadow_keys:
+                    _shadow_sum += (
+                        _shadow_today_full
+                        if _shadow_today_full is not None
+                        else (shadow_costs_by_day.get(today_iso, 0) or 0))
             # Saved compares like with like: active cost only over
             # shadow-covered days (today: covered hours only, see
             # _saved_for_day) -- never full-range active vs partial
@@ -1269,7 +1321,11 @@ class SEUSSWeb:
                     (costs_by_day.get(k, 0) or 0)
                     for k in _shadow_keys if k != today_iso)
                 if today_iso in _shadow_keys:
-                    if shadow_costs_by_hour:
+                    if _shadow_today_full is not None:
+                        # Retrocomputed full day-so-far scope.
+                        _covered_active += (
+                            costs_by_day.get(today_iso, 0) or 0)
+                    elif shadow_costs_by_hour:
                         _covered_active += sum(
                             (costs_by_hour_today.get(h, 0) or 0)
                             for h in shadow_costs_by_hour)
