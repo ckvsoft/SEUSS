@@ -381,9 +381,22 @@
             </div>
         </div>
 
+        <div class="stats-tile cost"{{! ' style="display:none"' if active.get('covered_cost_eur') is None else ''}}
+             title="Actual grid cost over the shadow-covered period only (days/hours with shadow data) -- the direct counterpart to Shadow Cost and Saved vs Shadow. The full-range total is the Grid Cost tile above.">
+            <div class="label">Grid Cost (covered)</div>
+            <div class="value">
+                <span id="tile-covered-cost">
+% if active.get('covered_cost_eur') is not None:
+{{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }}
+% end
+                </span>
+                <span class="unit">€</span>
+            </div>
+        </div>
+
         <div class="stats-tile cost"
              title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (since {{ stats.get('shadow_first_date') or 'no shadow data yet' }}; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
-            <div class="label">Shadow Cost</div>
+            <div class="label">Shadow Cost (covered)</div>
             <div class="value">
                 <span id="tile-shadow-cost">
 % if active.get('shadow_cost_eur') is not None:
@@ -397,7 +410,7 @@
         </div>
 
         <div class="stats-tile cost"
-             title="Shadow cost minus actual cost over shadow-covered days/hours only (basis line shows the actual cost over that same covered period): positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
+             title="Shadow Cost (covered) minus Grid Cost (covered): positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
             <div class="label">Saved vs Shadow</div>
             <div class="value">
                 <span id="tile-saved-shadow">
@@ -408,11 +421,6 @@
 % end
                 </span>
                 <span class="unit">€</span>
-            </div>
-            <div id="tile-saved-basis" style="font-size:0.75em; opacity:0.8;">
-% if active.get('covered_cost_eur') is not None:
-vs. {{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }} € active (covered period)
-% end
             </div>
         </div>
 
@@ -1029,16 +1037,24 @@ vs. {{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }} € active (covere
                         tileShadowCost.setAttribute('title', shadowRaw.toFixed(4) + ' ¢');
                     }
                 }
+                // Covered-period active cost tile (counterpart to
+                // Shadow Cost; hidden when no shadow data in range).
+                const coveredRaw = parseFloat(get('covered-cost'));
+                const tileCovered = document.getElementById('tile-covered-cost');
+                if (tileCovered) {
+                    const tileCoveredBox = tileCovered.closest('.stats-tile');
+                    if (isNaN(coveredRaw)) {
+                        if (tileCoveredBox) tileCoveredBox.style.display = 'none';
+                    } else {
+                        if (tileCoveredBox) tileCoveredBox.style.display = '';
+                        tileCovered.textContent = (coveredRaw / 100.0).toFixed(4);
+                        tileCovered.setAttribute('title', coveredRaw.toFixed(4) + ' ¢');
+                    }
+                }
                 if (tileSavedShadow) {
                     // Server-computed over shadow-covered days/hours
                     // only (never full-range active minus partial
                     // shadow -- that mismatch showed -2.76 EUR).
-                    const coveredRaw = parseFloat(get('covered-cost'));
-                    const tileSavedBasis = document.getElementById('tile-saved-basis');
-                    if (tileSavedBasis) {
-                        tileSavedBasis.textContent = isNaN(coveredRaw)
-                            ? '' : ('vs. ' + (coveredRaw / 100.0).toFixed(4) + ' € active (covered period)');
-                    }
                     const savedRaw = parseFloat(get('saved'));
                     if (isNaN(savedRaw)) {
                         tileSavedShadow.textContent = '—';
@@ -1160,9 +1176,12 @@ vs. {{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }} € active (covere
                             tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
                             tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
                         }
-                        const tileSavedBasis = document.getElementById('tile-saved-basis');
-                        if (tileSavedBasis && typeof data.active_costs_shadow_hours_today === 'number') {
-                            tileSavedBasis.textContent = 'vs. ' + (data.active_costs_shadow_hours_today / 100.0).toFixed(4) + ' \u20ac active (covered period)';
+                        const tileCovered = document.getElementById('tile-covered-cost');
+                        if (tileCovered && typeof data.active_costs_shadow_hours_today === 'number') {
+                            const tileCoveredBox = tileCovered.closest('.stats-tile');
+                            if (tileCoveredBox) tileCoveredBox.style.display = '';
+                            tileCovered.textContent = (data.active_costs_shadow_hours_today / 100.0).toFixed(4);
+                            tileCovered.setAttribute('title', data.active_costs_shadow_hours_today.toFixed(4) + ' \u00a2');
                         }
                         if (tileSavedShadow && typeof data.total_costs_today === 'number') {
                             const coveredActive = (typeof data.active_costs_shadow_hours_today === 'number')
