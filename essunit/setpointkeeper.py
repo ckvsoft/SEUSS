@@ -26,34 +26,54 @@
 #
 
 """
-Setpoint-Keeper: die komplette SEUSS-Steuerung laeuft ueber den
-RAM-Grid-Setpoint des hub4-Dienstes
+SetpointKeeper: the complete SEUSS control loop runs through the
+hub4 RAM grid setpoint
 (MQTT: W/<uid>/hub4/0/Overrides/Setpoint, {"value": <W>}).
-Das MaxDischargePower-Setting wird als EINSTELLUNG behandelt
-(GUI des Users), nicht als Schalter getoggelt.
+The MaxDischargePower register stays a SETTING (the user's GUI),
+never a toggled switch.
 
-Verifikation 2026-10-05 (live, v3.80):
-  +W -> sofort Netzbezug W (Batterie laedt), -W -> Feed-in.
-  Haltedauer nach dem letzten Write ~180 s; danach verfaellt der
-  Override auf persistiertes /Settings/CGwacs/AcPowerSetPoint (10 W)
-  = normaler Selbstverbrauch (fail-safe).
-  Andere /Overrides/* (MaxDischargePower, ForceCharge, ...) werden
-  von der Steuerlogik ignoriert (totes Vestige -- nie schreiben).
+Live verification 2026-10-05 (v3.80):
+  +W -> immediate grid import W (battery charges), -W -> feed-in.
+  The override decays ~180 s after the last write and falls back to
+  the persisted /Settings/CGwacs/AcPowerSetPoint (10 W) = normal
+  self-consumption (fail-safe).
+  All other /Overrides/* (MaxDischargePower, ForceCharge, ...) are
+  ignored by the ESS control (vestige -- never write them).
 
-Modi (effective pro Takt):
-  CHARGE  Ladefenster aktiv    -> X + max(0, Last - PV)
-  FREE    Entlade-Entscheidung -> die persistierten 10 W spiegeln
-                                 (Selbstverbrauch: Batterie serviert
-                                 die Lasten, eigenes Wollen: keiner)
-  HOLD    sonst (Sperre/Veto)  -> max(0, Last - PV) (Batterie haelt,
-                                 Netz+PV servieren die Lasten)
-  NONE    hands-off/Start      -> schweigen; Verfall -> neutral
+Modes (effective per tick):
+  CHARGE  charge window active  -> X + max(0, load - pv)
+  FREE    discharge granted     -> mirror the persisted setpoint
+                                   (self-consumption: battery serves
+                                   the loads, no will of its own)
+  HOLD    otherwise (veto/gap)   -> max(0, load - pv) (battery held,
+                                   grid+PV serve the loads)
+  MANUAL  manual slider active   -> an ABSOLUTE grid target
+                                   -W (feed W into the grid; PV first,
+                                   pack second -- the loop self-
+                                   regulates at the physical cap, no
+                                   load compensation). W = 0 is the
+                                   grid-neutral hold: the setpoint is
+                                   held at exactly 0 W (no import, no
+                                   export). Outranks the automatic
+                                   modes while active.
+  NONE    hands-off/startup     -> silent; decay -> neutral
 
-Last/PV pro Takt aus dem GX-MQTT-Feed (zuletzt bekannte Werte; neue
-Daten nachziehen, Stale >120 s nur WARNen und pinnen -- 0-Werte
-wuerden in der Sperre den Akku aktiv leeren). Alle internen
-Sicherheitsgrenzen (BMS CCL, MaxChargeCurrent, Sustain, AC-Voll-SOC)
-bleiben aktiv (Hub4Mode=1).
+Grid demand limiter (demand charge): when enabled by the evaluation
+cycle (set_demand_control), the CHARGE target is throttled so grid
+charging never adds beyond a cap, and (with shaving) the HOLD/CHARGE
+target is clamped so the internal loop discharges an over-limit house
+load. Two tiers: the clamp normally sits at the hard limit (exceeding
+it even once sets the month's penalty tariff); while the cycle pushes
+a lower soft shaving cap (bonus tier still reachable this month, SOC
+above the soft floor), the clamp sits there instead. The monthly
+maximum 15-min average therefore never exceeds the hard limit unless
+the pack has no headroom (the SOC floors are folded in cycle-side).
+
+Load/PV per tick from the GX MQTT feed (last known values; new data
+refreshes them, stale >120 s only WARNs and pins the last values --
+zeros would actively drain the pack in HOLD). All internal safety
+limits (BMS CCL, MaxChargeCurrent, Sustain, full-SOC stop) stay
+enforced by the internal loop (Hub4Mode stays 1).
 """
 
 import json
@@ -65,8 +85,8 @@ import paho.mqtt.client as mqtt
 from core.log import CustomLogger
 from core.utils import Utils
 
-# Prozessweite Singletons: die essunit-Objekte werden pro
-# Evaluationszyklus neu gebaut, der Keeper-Thread darf das NICHT.
+# Process-wide singletons: the essunit objects are rebuilt every
+# evaluation cycle -- the keeper thread must NOT be.
 _KEEPERS = {}
 _REGISTRY_LOCK = threading.Lock()
 
@@ -74,20 +94,49 @@ MODE_NONE = "none"
 MODE_HOLD = "hold"
 MODE_FREE = "free"
 MODE_CHARGE = "charge"
+MODE_MANUAL = "manual"
 
-_FRESH_WINDOW_S = 120.0  # Frische-Fenster fuer Last/PV
+# The manual overlay's wire/slider protocol: any negative value (the
+# slider's -1 position) means "deactivated", 0 means "hold the grid at
+# 0 W", a positive value is the feed-in wattage.
+MANUAL_OFF = -1.0
+
+_FRESH_WINDOW_S = 120.0  # freshness window for load/pv
 
 
-def get_keeper(mqtt_config, unit_id, max_discharge_power, logger=None):
-    """Prozess-Singleton fuer die unit_id; Thread startet einmal und
-    lebt fuer die Prozessdauer (die essunit-Instanz stirbt pro Zyklus)."""
-    key = str(unit_id)
+def _normalize_device_type(device_type):
+    dt = str(device_type or "vebus").strip().lower()
+    return dt if dt in ("vebus", "multi_rs") else "vebus"
+
+
+def get_keeper(mqtt_config, unit_id, logger=None,
+               device_type="vebus"):
+    """Process singleton per (unit_id, device_type); the thread starts
+    once and lives for the process lifetime (essunit instances die
+    per cycle)."""
+    device_type = _normalize_device_type(device_type)
+    key = f"{unit_id}:{device_type}"
     with _REGISTRY_LOCK:
         keeper = _KEEPERS.get(key)
         if keeper is None:
             keeper = SetpointKeeper(
-                mqtt_config, unit_id, max_discharge_power, logger)
+                mqtt_config, unit_id, logger,
+                device_type=device_type)
             _KEEPERS[key] = keeper
+        return keeper
+
+
+def peek_keeper(unit_id, device_type="vebus"):
+    """Return the existing keeper for unit_id WITHOUT creating one
+    (or None). Read-only getters and the observation hands-off path use
+    this so they never spawn a keeper/thread -- in observation mode no
+    keeper must exist at all."""
+    device_type = _normalize_device_type(device_type)
+    with _REGISTRY_LOCK:
+        keeper = _KEEPERS.get(f"{unit_id}:{device_type}")
+        if keeper is None:
+            # Legacy plain-unit_id registration (pre-device_type).
+            keeper = _KEEPERS.get(str(unit_id))
         return keeper
 
 
@@ -95,12 +144,34 @@ class SetpointKeeper:
 
     REFRESH_DEFAULT_S = 30
 
-    def __init__(self, mqtt_config, unit_id, max_discharge_power,
-                 logger=None):
+    @staticmethod
+    def _write_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            return f"W/{unit_id}/acsystem/0/Ess/AcPowerSetpoint"
+        return f"W/{unit_id}/hub4/0/Overrides/Setpoint"
+
+    @staticmethod
+    def _read_reply_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            return f"N/{unit_id}/acsystem/0/Ess/AcPowerSetpoint"
+        return f"N/{unit_id}/hub4/0/Overrides/Setpoint"
+
+    @staticmethod
+    def _neutral_topic_for(unit_id, device_type):
+        if _normalize_device_type(device_type) == "multi_rs":
+            # The RS Ess setpoint itself is the persisted/runtime
+            # value FREE mirrors back (its readback topic).
+            return SetpointKeeper._read_reply_topic_for(
+                unit_id, device_type)
+        return (f"N/{unit_id}/settings/0/Settings/CGwacs/"
+                f"AcPowerSetPoint")
+
+    def __init__(self, mqtt_config, unit_id, logger=None,
+                 device_type="vebus"):
         self.logger = logger or CustomLogger()
         self.mqtt_config = dict(mqtt_config or {})
         self.unit_id = unit_id
-        self.max_discharge_power = max_discharge_power
+        self.device_type = _normalize_device_type(device_type)
 
         try:
             from core.config import Config
@@ -110,15 +181,12 @@ class SetpointKeeper:
             refresh = float(self.REFRESH_DEFAULT_S)
         self.refresh_s = max(5.0, refresh)
 
-        self._write_topic = f"W/{self.unit_id}/hub4/0/Overrides/Setpoint"
+        self._write_topic = self._write_topic_for(
+            self.unit_id, self.device_type)
         self._keepalive_topic = f"R/{self.unit_id}/keepalive"
+        self._keepalive_seq = 0
 
-        # Reads/Writes auf die beiden SD-Settings (nur fuer die
-        # einmaligen Legacy-Heals im Guard).
-        self._day_reg_path = "/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day"
-        self._discharge_reg_path = "/Settings/CGwacs/MaxDischargePower"
-
-        # Live-Werte (GX pusht on change, nicht retained).
+        # Live values (the GX pushes on change, not retained).
         self._consumption_topics = [
             f"N/{self.unit_id}/system/0/Ac/Consumption/L{p}/Power"
             for p in (1, 2, 3)
@@ -127,23 +195,41 @@ class SetpointKeeper:
             f"N/{self.unit_id}/system/0/Ac/PvOnOutput/L{p}/Power"
             for p in (1, 2, 3)
         ]
-        self._read_reply_topic = f"N/{self.unit_id}/hub4/0/Overrides/Setpoint"
-        # Der persistierte Grid-Setpoint (EINSTELLUNG des Systems/Users):
-        # FREE spiegelt ihn (ueberschreibt nichts eigenes).
-        self._neutral_topic = (
-            f"N/{self.unit_id}/settings/0/Settings/CGwacs/AcPowerSetPoint")
+        self._read_reply_topic = self._read_reply_topic_for(
+            self.unit_id, self.device_type)
+        # The persisted grid setpoint (a SETTING of the system/user):
+        # FREE mirrors it instead of imposing anything of its own.
+        self._neutral_topic = self._neutral_topic_for(
+            self.unit_id, self.device_type)
+        # Venus system name (free text) for UI instance labelling.
+        self._system_name_topic = (
+            f"N/{self.unit_id}/settings/0/Settings/SystemSetup/SystemName")
 
         self._client = None
         self._client_lock = threading.Lock()
         self._latest = {}  # topic -> (value, ts)
         self._latest_lock = threading.Lock()
-        self._guard_done = False
-
         self._state_lock = threading.Lock()
         self._charge_open = False
         self._charge_power_w = 0.0
         self._discharge_wanted = False
         self._hands_off = False
+        # Manual grid overlay (the UI slider): inactive by default.
+        # Active with _manual_feedin_w == 0 -> grid-neutral hold,
+        # > 0 -> feed that many watts into the grid.
+        self._manual_active = False
+        self._manual_feedin_w = 0.0
+        # Grid demand limiter (demand charge). Zeroed/off by default;
+        # the evaluation cycle pushes fresh values every tick via
+        # set_demand_control(). hard = absolute import ceiling (W),
+        # charge = soft charge cap (W, 0 = off), shaving = allow battery
+        # discharge to shave an over-limit house load, shaving_cap = the
+        # two-tier effective shave target (0 = use hard; the soft bonus
+        # tier pushes the soft cap while it is still reachable).
+        self._demand_hard_w = 0.0
+        self._demand_charge_w = 0.0
+        self._demand_shaving = False
+        self._demand_shaving_cap_w = 0.0
         self._terminating = False
         self._wake = threading.Event()
 
@@ -179,23 +265,153 @@ class SetpointKeeper:
                 f"(discharge {'on' if wanted else 'off'}).")
 
     def set_hands_off(self):
-        """Kein Steuerrecht (disabled/observation): Schweigen dauerhaft."""
+        """No control authority (disabled/observation): silent forever."""
         with self._state_lock:
             was = not self._hands_off
             self._hands_off = True
             self._charge_open = False
             self._discharge_wanted = False
+            self._manual_active = False
+            self._manual_feedin_w = 0.0
         if was:
             self.logger.log.info(
                 "Setpoint hands-off: keeper stays silent "
                 "(decay -> neutral).")
 
+    def set_manual_feedin(self, watts):
+        """
+        Manual grid overlay (the UI slider). Three states:
+          watts < 0  -> deactivated: release the setpoint back to the
+                        automatic modes (the persisted system setpoint
+                        applies again).
+          watts == 0 -> active, GRID-NEUTRAL: hold the setpoint at
+                        exactly 0 W (no import, no export; the pack/PV
+                        serve the loads). Unlike "deactivated" this
+                        overrides the persisted setpoint -- the loop
+                        never falls back to it.
+          watts > 0  -> active: feed `watts` INTO the grid (-W target).
+        Overrides the automatic modes while active; a guard
+        (update_manual_guard) or the process dying (the ~180 s
+        override decay) ends it. hands_off still wins -- no control
+        authority means no manual overlay either.
+        """
+        try:
+            watts = float(watts)
+        except (TypeError, ValueError):
+            watts = MANUAL_OFF
+        if watts < 0.0:
+            active, watts = False, 0.0
+        else:
+            active = True
+        with self._state_lock:
+            changed = (active != self._manual_active
+                       or abs(watts - self._manual_feedin_w) > 0.5)
+            self._manual_active = active
+            self._manual_feedin_w = watts
+        if changed:
+            if not active:
+                self.logger.log.info(
+                    "Setpoint MANUAL overlay off (automatic modes "
+                    "resume).")
+            elif watts > 0:
+                self.logger.log.info(
+                    f"Setpoint MANUAL FEEDIN on ({watts:.0f} W).")
+            else:
+                self.logger.log.info(
+                    "Setpoint MANUAL GRID-NEUTRAL on (holding 0 W).")
+        self._wake.set()
+
+    def get_manual_feedin(self):
+        """(active, watts) of the manual grid overlay: active with
+        watts == 0 is the grid-neutral hold, watts > 0 the feed-in."""
+        with self._state_lock:
+            return (self._manual_active, self._manual_feedin_w)
+
+    def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
+                           shaving=False, shaving_cap_w=0.0):
+        """
+        Grid demand limiter (demand charge). Pushed by the evaluation
+        cycle each tick (the keeper is a process singleton and does NOT
+        re-read config):
+
+          hard_limit_w    absolute grid-import ceiling in W. 0 = off.
+                          Applied to CHARGE (own contribution) and, when
+                          shaving is on, to HOLD (forces battery discharge
+                          of the house-load excess). The monthly maximum
+                          15-min average can therefore never exceed it
+                          (unless the pack has no headroom).
+          charge_target_w soft charge cap in W (0 = off): the CHARGE
+                          target is throttled to this so grid-charging
+                          plus the house load stays at/below it. Purely
+                          additive-by-us; never forces discharge. The
+                          cycle already gates this on bonus
+                          reachability (0 once the month peak has
+                          reached the soft target).
+          shaving         allow the battery to discharge to keep the
+                          grid import <= hard_limit_w in HOLD/CHARGE.
+                          The cycle already folded the SOC floor in.
+          shaving_cap_w   two-tier effective shave target in W (0 =
+                          use hard_limit_w). The cycle pushes the soft
+                          bonus cap here while the bonus tier is still
+                          reachable (see griddemand.effective_shaving_
+                          cap_w); clamped to hard_limit_w in _run.
+        """
+        try:
+            hard = max(0.0, float(hard_limit_w or 0.0))
+            charge = max(0.0, float(charge_target_w or 0.0))
+            shave_cap = max(0.0, float(shaving_cap_w or 0.0))
+        except (TypeError, ValueError):
+            hard, charge, shave_cap = 0.0, 0.0, 0.0
+        with self._state_lock:
+            changed = (abs(hard - self._demand_hard_w) > 0.5
+                       or abs(charge - self._demand_charge_w) > 0.5
+                       or abs(shave_cap - self._demand_shaving_cap_w) > 0.5
+                       or bool(shaving) != self._demand_shaving)
+            self._demand_hard_w = hard
+            self._demand_charge_w = charge
+            self._demand_shaving = bool(shaving)
+            self._demand_shaving_cap_w = shave_cap
+        if changed:
+            cap_note = (f" (soft shave cap {shave_cap:.0f} W)"
+                        if shave_cap > 0 and abs(shave_cap - hard) > 0.5
+                        else "")
+            self.logger.log.info(
+                f"Grid demand control: limit {hard:.0f} W, "
+                f"charge-cap {charge:.0f} W, "
+                f"shaving {'on' if shaving else 'off'}{cap_note}.")
+            self._wake.set()
+
+    def get_demand_control(self):
+        """(hard_limit_w, charge_target_w, shaving, shaving_cap_w)
+        currently applied (shaving_cap_w 0 = shave to the hard limit)."""
+        with self._state_lock:
+            return (self._demand_hard_w, self._demand_charge_w,
+                    self._demand_shaving, self._demand_shaving_cap_w)
+
+    def update_manual_guard(self, allowed, reason=""):
+        """
+        Guard refresh from the evaluation cycle (price/SOC floors).
+        A REFUSED guard ends an active manual overlay (logged why);
+        an allowed guard never starts one -- only the slider does.
+        """
+        with self._state_lock:
+            active = self._manual_active
+            if active and not allowed:
+                self._manual_active = False
+                self._manual_feedin_w = 0.0
+        if active and not allowed:
+            self.logger.log.info(
+                f"Setpoint MANUAL overlay off (guard: {reason or 'refused'}).")
+        self._wake.set()
+
     def shutdown(self):
-        """Prozess-Ende: Thread beenden, dann 0-Write, dann trennen."""
+        """Process end: stop the thread, then one 0-write, then disconnect."""
         with self._state_lock:
             self._terminating = True
             self._charge_open = False
             self._discharge_wanted = False
+            self._manual_active = False
+            self._manual_feedin_w = 0.0
             self._wake.set()
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=10)
@@ -212,12 +428,20 @@ class SetpointKeeper:
                 if self._terminating:
                     return
                 hands_off = self._hands_off
+                manual_active = self._manual_active
+                manual_w = self._manual_feedin_w
                 charge_open = self._charge_open
                 power = self._charge_power_w
                 discharge = self._discharge_wanted
+                demand_hard = self._demand_hard_w
+                demand_charge = self._demand_charge_w
+                demand_shaving = self._demand_shaving
+                demand_shaving_cap = self._demand_shaving_cap_w
 
             if hands_off:
                 mode = MODE_NONE
+            elif manual_active:
+                mode = MODE_MANUAL
             elif charge_open:
                 mode = MODE_CHARGE
             elif discharge:
@@ -226,14 +450,29 @@ class SetpointKeeper:
                 mode = MODE_HOLD
 
             target = None
-            if mode == MODE_CHARGE:
+            if mode == MODE_MANUAL:
+                # Manual overlay: an ABSOLUTE grid target, no load
+                # compensation -- the loop pulls PV first and the rest
+                # from the pack, self-regulating at the physical cap
+                # (same evidence as the charge path: commanding more
+                # than possible simply caps). w == 0 is the grid-
+                # neutral hold: the setpoint is held at exactly 0 W,
+                # so the loop never falls back to the persisted value.
+                target = -float(manual_w)
+            elif mode == MODE_CHARGE:
                 house = self._sum(self._consumption_topics, "consumption")
                 pv = self._sum(self._pv_topics, "pv")
-                target = max(0.0, power + house - pv)
+                base = max(0.0, house - pv)
+                # Grid demand cap (demand charge). The effective charge
+                # cap is the smaller of the hard ceiling and the soft
+                # charge target (0 = not set). We add AT MOST up to the
+                # cap on top of the house load -- we never force discharge
+                # here; that is the shaving clamp below.
+                target = self._demand_charge_target(
+                    base, power, demand_hard, demand_charge)
             elif mode == MODE_FREE:
-                # FREE spiegelt den persistierten Grid-Setpoint
-                # (EINSTELLUNG): kein eigenes Wollen. Unbekannt ->
-                # schweigen (der Verfall faellt aufs persistierte).
+                # FREE mirrors the persisted grid setpoint (a SETTING);
+                # unknown -> silent (decay falls back to the same one).
                 val = self._latest.get(self._neutral_topic, (None,))[0]
                 if isinstance(val, (int, float)):
                     target = float(val)
@@ -244,6 +483,21 @@ class SetpointKeeper:
                 pv = self._sum(self._pv_topics, "pv")
                 target = max(0.0, house - pv)
 
+            # Peak-shaving: when the battery may shave and the load alone
+            # would push the grid import over the effective cap, lower
+            # the target so the internal loop discharges the excess.
+            # The effective cap is the soft bonus cap while the cycle
+            # pushes one (two-tier demand charge), else the hard limit;
+            # it is never allowed above the hard limit. Only the import
+            # side is touched (min), never a feed-in command.
+            if (demand_shaving and demand_hard > 0
+                    and target is not None
+                    and mode in (MODE_CHARGE, MODE_HOLD)):
+                cap = demand_hard
+                if 0 < demand_shaving_cap < demand_hard:
+                    cap = demand_shaving_cap
+                target = min(target, cap)
+
             if mode != MODE_NONE:
                 self._keep_alive()
                 self._publish(self._write_topic, target)
@@ -251,10 +505,33 @@ class SetpointKeeper:
             self._wake.clear()
             self._wake.wait(self.refresh_s)
 
+    @staticmethod
+    def _demand_charge_target(base_w, power_w, hard_w, charge_cap_w):
+        """
+        Grid-import target (W) for CHARGE mode under the demand cap.
+
+          base_w   house load minus PV (what the grid would serve idle)
+          power_w  the commanded charge power (32000, self-regulating)
+          hard_w   absolute import ceiling (0 = off)
+          charge_cap_w soft charge cap (0 = off)
+
+        The effective cap is min(hard, soft). We add at most (cap - base)
+        of charge on top of the house load, so the target never exceeds
+        the cap through our own charging and we never force discharge
+        (when base > cap the target stays at base -- the shaving clamp in
+        _run handles the over-limit case separately).
+        """
+        cap = hard_w if hard_w > 0 else float("inf")
+        if charge_cap_w > 0:
+            cap = min(cap, charge_cap_w)
+        if cap == float("inf"):
+            return base_w + power_w
+        return base_w + min(power_w, max(0.0, cap - base_w))
+
     def _sum(self, topics, what):
-        """Summe der zuletzt bekannten Phase-Werte. Bei Staleness die
-        letzten Werte PINNEN (richtungssicher genug; 0 wuerde in der
-        Sperre den Akku aktiv leeren), nur einmal pro 5 min WARNen."""
+        """Sum of the last known phase values. On staleness the last
+        values get PINNED (direction-safe enough; zeros would
+        actively drain the pack in HOLD), one WARN per 5 min."""
         with self._latest_lock:
             now = time.time()
             vals = [max(0.0, self._latest.get(t, (0.0, 0.0))[0])
@@ -308,9 +585,9 @@ class SetpointKeeper:
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         try:
             for topic in (self._consumption_topics + self._pv_topics
-                          + [self._neutral_topic, self._read_reply_topic]):
+                          + [self._neutral_topic, self._read_reply_topic,
+                             self._system_name_topic]):
                 client.subscribe(topic)
-            self._apply_guards(client)
         except Exception as e:
             self.logger.log.error(f"keeper on_connect failed: {e}")
 
@@ -320,16 +597,47 @@ class SetpointKeeper:
             value = payload.get("value") if isinstance(payload, dict) else None
             if value is None:
                 return
-            value = float(value)
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = str(value)  # free-text settings (SystemName)
         except Exception:
             return
         with self._latest_lock:
             self._latest[msg.topic] = (value, time.time())
 
+    def get_system_name(self):
+        """Venus system name (Settings/SystemSetup/SystemName) from
+        the keeper's live store, or None if empty/missing."""
+        with self._latest_lock:
+            value, _ts = self._latest.get(
+                self._system_name_topic, (None, 0.0))
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return None
+
     def _keep_alive(self):
         try:
             client = self._ensure_client()
-            info = client.publish(self._keepalive_topic, payload="1", qos=1)
+            # Sequenced heartbeat: the GX dbus-mqtt bridge caches and
+            # repeats the last R-topic payload to existing subscribers
+            # even after the publisher dies, so a constant "1" cannot
+            # distinguish alive from cached. Consumers (Mode-3
+            # watchdog) must check that seq/ts actually advance.
+            self._keepalive_seq += 1
+            payload = json.dumps({
+                "seq": self._keepalive_seq,
+                "ts": int(time.time() * 1000),
+            })
+            info = client.publish(
+                self._keepalive_topic, payload=payload, qos=1)
+            # Settings values are not pushed to existing subscribers
+            # on change (verified live for SystemName/Hub4Mode: only
+            # a per-topic R request makes the bridge answer), so poll
+            # the system name each tick -- the reply lands in _latest.
+            client.publish(
+                "R/" + self._system_name_topic[2:], payload="", qos=0)
             if info.rc != 0:
                 self.logger.log.warning(
                     f"keeper keepalive rc={info.rc}")
@@ -349,65 +657,6 @@ class SetpointKeeper:
                     f"keeper publish rc={info.rc} {topic}")
         except Exception as e:
             self.logger.log.error(f"keeper publish failed {topic}: {e}")
-
-    def _apply_guards(self, client):
-        """
-        Einmalig pro Prozess, beim ersten Connect. Ziele:
-          1. Legacy-Scheduler disarmen (Day=7 -> -7): der Scheduler ist
-             mit dem Setpoint-Keeper kein Steuerkanal mehr.
-          2. MaxDischargePower == 0 heilen (0 -> Config-Wert): eine
-             alte, mid-flight gestorbene Sperre wuerde sonst die
-             Entladung dauerhaft blocken. Danach GUI des Users.
-        Danach schreibt SEUSS KEIN Setting mehr (nur den RAM-Setpoint).
-        """
-        if self._guard_done:
-            return
-        self._guard_done = True
-        try:
-            day = self._read_once(client, self._day_reg_path)
-            if day == 7:
-                self._write_sd(client, self._day_reg_path, -7)
-                self.logger.log.info(
-                    "Legacy scheduled charge disarmed (Day -> -7).")
-        except Exception as e:
-            self.logger.log.warning(f"keeper Day-guard failed: {e}")
-        try:
-            reg = self._read_once(client, self._discharge_reg_path)
-            if reg == 0:
-                self._write_sd(
-                    client, self._discharge_reg_path,
-                    self.max_discharge_power)
-                self.logger.log.info(
-                    f"MaxDischargePower heal: 0 -> "
-                    f"{self.max_discharge_power} (einmalig).")
-        except Exception as e:
-            self.logger.log.warning(
-                f"keeper MaxDischarge-guard failed: {e}")
-
-    def _read_once(self, client, path):
-        reply = {"done": False, "value": None}
-        topic = f"N/{self.unit_id}{path}"
-
-        def cb(c, u, m):
-            try:
-                reply["value"] = json.loads(m.payload.decode()).get("value")
-            except Exception:
-                reply["value"] = None
-            reply["done"] = True
-
-        client.message_callback_add(topic, cb)
-        try:
-            client.publish(f"R/{self.unit_id}{path}", "")
-            start = time.time()
-            while not reply["done"] and time.time() - start < 5.0:
-                time.sleep(0.1)
-        finally:
-            client.message_callback_remove(topic)
-        return reply.get("value")
-
-    def _write_sd(self, client, path, value):
-        client.publish(
-            f"W/{self.unit_id}{path}", json.dumps({"value": value}))
 
     def _disconnect(self):
         with self._client_lock:

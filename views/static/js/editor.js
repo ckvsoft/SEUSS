@@ -1,3 +1,6 @@
+// Basis-Pfad der Seite (leer im Root-Betrieb, z. B. /seuss hinter Reverse-Proxy)
+const BASE_PATH = window.location.pathname.replace(/\/(editor|stats|logview)$/, '');
+
 function showNotification(message, color) {
     const notification = document.createElement('div');
     notification.className = 'notification';
@@ -51,7 +54,7 @@ function clearGroup(elem) {
 }
 
 function addConfigEntry(paramName) {
-    fetch('/add_config_entry', {
+    fetch(BASE_PATH + '/add_config_entry', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -63,23 +66,62 @@ function addConfigEntry(paramName) {
         .then(response => response.json())
         .then(data => {
             if (data.status === 'success') {
-                // Hier kannst du die aktualisierte Konfiguration verwenden
+                // Use the updated configuration here
                 console.log('Updated Configuration:', data.config);
                 config = data.config
-                showNotification('Eintrag erfolgreich hinzugefügt', 'green');
+                showNotification('Entry added successfully', 'green');
             } else {
-                // Hier kannst du Fehler behandeln
-                console.error('Fehler beim Hinzufügen des Eintrags:', data.message);
-                showNotification('Fehler beim Hinzufügen des Eintrags', 'red');
+                // Handle errors here
+                console.error('Error adding the entry:', data.message);
+                showNotification('Error adding the entry', 'red');
             }
         })
         .catch(error => {
-            console.error('Fehler beim Kommunizieren mit dem Server:', error);
-            showNotification('Es ist ein Fehler aufgetreten. Bitte versuche es erneut.', 'red');
+            console.error('Error communicating with the server:', error);
+            showNotification('Something went wrong. Please try again.', 'red');
         });
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+    // Remember the open/closed state of the left-column config
+    // sections across page reloads (per section id, in this
+    // browser only). Without a stored value the template default
+    // (open/closed attribute) applies.
+    document.querySelectorAll('.cfg-section').forEach(function (section) {
+        if (!section.id) return;
+        var storageKey = 'seuss-editor-section:' + section.id;
+        try {
+            var saved = localStorage.getItem(storageKey);
+            if (saved === 'open' || saved === 'closed') {
+                section.open = (saved === 'open');
+            }
+        } catch (e) { /* storage unavailable: template default */ }
+        section.addEventListener('toggle', function () {
+            try {
+                localStorage.setItem(
+                    storageKey, section.open ? 'open' : 'closed');
+            } catch (e) { /* ignore: state just won't persist */ }
+        });
+    });
+
+    // Left-column jump combobox: open exactly the chosen section
+    // (closing the others -- the toggle handlers persist that) and
+    // scroll it into view.
+    var sectionJump = document.getElementById('cfgSectionJump');
+    if (sectionJump) {
+        sectionJump.addEventListener('change', function () {
+            if (!sectionJump.value) return;
+            document.querySelectorAll('.cfg-section').forEach(
+                function (section) {
+                    section.open = (section.id === sectionJump.value);
+                });
+            var target = document.getElementById(sectionJump.value);
+            if (target) {
+                target.scrollIntoView({behavior: 'smooth', block: 'start'});
+            }
+        });
+    }
+
     var selectedSectionElement = document.getElementById('selectedSection');
 
     if (!selectedSectionElement) {
@@ -107,7 +149,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var selectedSection = selectedSectionElement.value;
         console.log('Selected section:', selectedSection);
 
-        // Verstecke alle Abschnitte zuerst
+        // Hide all sections first
         var allSections = document.querySelectorAll('[id^="sectionFields_"]');
         allSections.forEach(function (section) {
             section.style.display = 'none';
@@ -116,7 +158,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var sendSectionButton = document.getElementById('sendSectionButton');
         sendSectionButton.style.display = allowedSections.includes(selectedSection) && selectedSection !== '' ? 'inline-block' : 'none';
 
-        // Zeige nur den ausgewählten Abschnitt
+        // Show only the selected section
         if (selectedSection !== '') {
             var selectedSectionData = config[selectedSection];
             var selectedSectionDiv = document.getElementById('sectionFields_' + selectedSection);
@@ -159,6 +201,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
                         var input;
                         if (typeof currentItem[fieldKey] === 'boolean') {
+                            label.style.display = 'inline-block';
+                            label.style.marginRight = '8px';
                             input = document.createElement('input');
                             input.setAttribute('type', 'checkbox');
                             input.setAttribute('id', selectedSection + ':' + currentItem.name + ':' + fieldKey);
@@ -189,6 +233,22 @@ document.addEventListener('DOMContentLoaded', function () {
                             });
 
                             fieldset.appendChild(hiddenInput);
+
+                        } else if (fieldKey === 'device_type') {
+                            input = document.createElement('select');
+                            input.setAttribute('id', selectedSection + ':' + currentItem.name + ':' + fieldKey);
+                            input.setAttribute('name', selectedSection + ':' + currentItem.name + ':' + fieldKey);
+                            [['vebus', 'VE.Bus (MultiPlus/Quattro)'],
+                             ['multi_rs', 'Multi RS (experimental)']].forEach(
+                                function (option) {
+                                    var opt = document.createElement('option');
+                                    opt.value = option[0];
+                                    opt.textContent = option[1];
+                                    if (String(currentItem[fieldKey]).toLowerCase() === option[0]) {
+                                        opt.selected = true;
+                                    }
+                                    input.appendChild(opt);
+                                });
 
                         } else {
                             input = document.createElement('input');
@@ -223,7 +283,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 selectedSectionDiv.appendChild(fieldset);
             }
 
-            // Zeige den ausgewählten Abschnitt
+            // Show the selected section
             selectedSectionDiv.style.display = 'block';
         }
     }
@@ -247,14 +307,14 @@ document.addEventListener('DOMContentLoaded', function () {
         var selectedSection = selectedSectionElement.value;
 
         if (allowedSections.includes(selectedSection)) {
-            // Hier können Sie den ausgewählten Abschnittsnamen verwenden
-            console.log('Ausgewählter Abschnitt:', selectedSection);
+            // Use the selected section name here
+            console.log('Selected section:', selectedSection);
 
-            // Hier rufen Sie die Funktion addConfigEntry auf
-            var paramName = selectedSection;  // Verwenden Sie den ausgewählten Abschnitt als paramName
+            // Call the addConfigEntry function
+            var paramName = selectedSection;  // use the selected section as paramName
             addConfigEntry(paramName);
         } else {
-            console.error('Ungültiger Abschnitt:', selectedSection);
+            console.error('Invalid section:', selectedSection);
         }
     });
 
@@ -263,24 +323,29 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var formData = new FormData(event.target);
 
-        sendeFormular(formData).then(function () {
-            console.log('Formular wurde erfolgreich gesendet und Server ist wieder online.');
-            showNotification('Formular wurde erfolgreich gesendet und Server ist wieder online.', 'green');
+        sendForm(formData).then(function () {
+            console.log('Configuration saved and server is back online.');
+            showNotification('Configuration saved and server is back online.', 'green');
+            // Reload so the page shows the SAVED state: the strategy
+            // toggle (cap <-> economic) only reliably hides/shows the
+            // cap-only rules after a reload. The live toggle below
+            // covers switching the dropdown, but saving never reloaded.
+            setTimeout(function () { location.reload(); }, 1500);
         }).catch(function (error) {
-            console.error('Fehler beim Server-Vorgang:', error);
-            showNotification('Es ist ein Fehler aufgetreten. Bitte versuche es erneut.', 'red');
+            console.error('Error during the server operation:', error);
+            showNotification('Something went wrong. Please try again.', 'red');
         });
     });
 
-    function sendeFormular(formData) {
+    function sendForm(formData) {
         return new Promise(function (resolve, reject) {
-            fetch('/save_config', {
+            fetch(BASE_PATH + '/save_config', {
                 method: 'POST',
                 body: formData
             })
                 .then(function (response) {
                     if (!response.ok) {
-                        reject('Fehlerhafte Serverantwort');
+                        reject('Bad server response');
                     }
                     return response.json();
                 })
@@ -295,10 +360,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function waitUntilServerOnline(responseData) {
         // Führe eine GET-Anfrage an die "/check_is_online"-Route durch
-        fetch('/check_is_online')
+        fetch(BASE_PATH + '/check_is_online')
             .then(function (response) {
                 if (!response.ok) {
-                    throw new Error('Fehlerhafte Serverantwort');
+                    throw new Error('Bad server response');
                 }
                 return response.text();
             })
@@ -306,8 +371,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 // Überprüfe den Status, ob der Server "OK" ist
                 if (status === 'OK') {
                     // Wenn der Status "OK" ist, zeige die grüne Benachrichtigung an
-                    showNotification('Formular wurde erfolgreich gesendet und Server ist wieder online.', 'green');
-                    // Hier kannst du responseData verwenden
+                    showNotification('Configuration saved and server is back online.', 'green');
+                    // Use responseData here
                     console.log('Serverantwort:', responseData);
                 } else {
                     // Wenn der Status nicht "OK" ist, warte erneut und überprüfe erneut
@@ -317,7 +382,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             })
             .catch(function (error) {
-                console.error('Fehler beim Überprüfen des Serverstatus:', error);
+                console.error('Error checking the server status:', error);
             });
     }
 

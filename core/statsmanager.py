@@ -40,7 +40,12 @@ class StatsManager(Singleton):
     power_events = {'on': [], 'off': []}
     main_script_path = os.path.abspath(sys.argv[0])
     main_script_directory = os.path.dirname(main_script_path)
-    file_path = os.path.join(main_script_directory, 'status.json')
+    # SEUSS_STATUS_PATH overrides the location (Docker test runs mount
+    # a persistent volume there; a single-file bind mount cannot be
+    # used because save_data persists via atomic rename). Unset on
+    # VenusOS -- the historical <script dir>/status.json applies.
+    file_path = os.environ.get("SEUSS_STATUS_PATH") or os.path.join(
+        main_script_directory, 'status.json')
     # SD-friendly flush debounce: updates land in the RAM cache
     # immediately; the file is rewritten at most every 6 h and once on
     # graceful shutdown. A power cut / restart costs the last minutes of
@@ -96,6 +101,8 @@ class StatsManager(Singleton):
         try:
             with cls._lock:
                 payload = json.dumps(cls.data, indent=2, sort_keys=True)
+            os.makedirs(os.path.dirname(os.path.abspath(cls.file_path)),
+                        exist_ok=True)
             with open(f"{cls.file_path}.tmp", 'w') as file:
                 file.write(payload)
             os.replace(f"{cls.file_path}.tmp", cls.file_path)
@@ -250,7 +257,7 @@ class StatsManager(Singleton):
         # List of keys to keep
         cls.remove_data("powerconsumption","date_daily_wh_average", save_data=False)
         cls.remove_data("powerconsumption","daily_wh_average", save_data=False)
-        keep_groups = {"energy", "powerconsumption", "gridmeters", "pvinverters", "market", "solar", "ess_unit"}
+        keep_groups = {"energy", "powerconsumption", "gridmeters", "pvinverters", "market", "solar", "ess_unit", "griddemand"}
         # Filter the dictionary
         filtered_data = {key: value for key, value in cls.data.items() if key in keep_groups}
         cls.data = filtered_data

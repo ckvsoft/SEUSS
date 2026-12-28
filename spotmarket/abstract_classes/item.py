@@ -30,14 +30,38 @@ from datetime import datetime, timedelta, timezone
 from core.timeutilities import TimeUtilities
 from core.log import CustomLogger
 from core.utils import Utils
+from core.gridtariff import GridTariff
 
 class Item:
     def __init__(self, starttime, endtime, price, fee_str, potency=14):
         self.starttime = starttime
         self.endtime = endtime - timedelta(seconds=1) if endtime is not None else None
         self.price = Utils.convert_to_millicents(price, potency)
+        # Grid tariff: the zone-aware grid work price (SNAP/WiNAP) is
+        # added to every price AUTOMATICALLY when grid_tariff_enabled is
+        # on and grid_work_price_ct is set. A market fee may also place
+        # it explicitly with the {grid_fee} token -- in that case we do
+        # NOT auto-add (no double count).
+        explicit_grid_fee = (isinstance(fee_str, str)
+                             and "{grid_fee}" in fee_str)
+        fee_str = GridTariff.substitute_grid_fee(fee_str, self.starttime)
         fee = Utils.calculate_fee(self.price, fee_str)
-        self.price += fee
+        if not explicit_grid_fee:
+            fee += GridTariff.auto_fee_millicents(self.starttime)
+        # VAT (Umsatzsteuer) as a single multiplier on the FINAL net total
+        # (spot + all fees + grid fee): VAT always applies to the net sum
+        # and scales everything equally, so it must come last. vat_percent
+        # 0 (default) = off -> the historical tax-exclusive price.
+        try:
+            from core.config import Config
+            vat = float(getattr(Config(), "vat_percent", 0.0) or 0.0)
+        except Exception:
+            vat = 0.0
+        net = self.price + fee
+        if vat > 0.0:
+            self.price = int(round(net * (1.0 + vat / 100.0)))
+        else:
+            self.price = net
         self.logger = CustomLogger()
 
     def is_expired(self, check_time=False):

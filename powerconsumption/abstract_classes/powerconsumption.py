@@ -33,11 +33,12 @@ from datetime import date, datetime, timedelta
 from core.log import CustomLogger
 from core.statsmanager import StatsManager
 from core.timeutilities import TimeUtilities
+from core.griddemand import GridDemandTracker
 
 class PowerDataHandler:
     def __init__(self):
         self._logger = CustomLogger()
-        self.num_ac_phases = None  # Wird per MQTT gesetzt
+        self.num_ac_phases = None  # set via MQTT
         self.num_grid_phases = None
         self.ac_phases = {}
         self.grid_phases = {}
@@ -59,15 +60,31 @@ class PowerDataHandler:
         self.last_pv_aggregate_ts = time.time()
 
     def update_values(self, topic, payload):
-        """Empfängt MQTT-Daten und aktualisiert Werte."""
+        """Receives MQTT data and updates values."""
         value = payload.get("value")
         if value is not None:
             self.checked_data[topic] = True
 
+        # Venus publishes {"value": null} for topics that are not
+        # (yet) populated -- e.g. NumberOfPhases right after connect.
+        # Converting that with int() raised TypeError straight
+        # through the paho callback and killed the MQTT loop thread:
+        # live power froze at zero and the grid demand tracker never
+        # saw another sample. The phase conversions below are
+        # guarded; nulls elsewhere keep their existing meaning
+        # (PV phase topics count as 0 W so the PV aggregate can
+        # still complete on systems without an AC PV inverter).
+
         if topic == "number_of_phases":
-            self.num_ac_phases = int(value)
+            try:
+                self.num_ac_phases = int(value)
+            except (TypeError, ValueError):
+                pass
         elif topic == "number_of_grid_phases":
-            self.num_grid_phases = int(value)
+            try:
+                self.num_grid_phases = int(value)
+            except (TypeError, ValueError):
+                pass
 
         # PV-Daten erfassen
         elif topic == "PV_DC":
@@ -114,13 +131,13 @@ class PowerDataHandler:
         elif topic == "SOC":
             self.final_data["SOC"] = value
 
-        # Berechnungen ausführen
+        # Run the calculations
         self.calculate_power()
 
     def calculate_power(self):
         """Berechnet AC_POWER, AC_GRID_POWER, PV_POWER, DC_POWER und TOTAL_POWER."""
 
-        # Sicherstellen, dass für AC und Grid mindestens ein gültiger Wert da ist
+        # Make sure at least one valid AC and grid value exists
         if self.data_complete(self.updated_ac_phases, self.num_ac_phases):
             self.final_data["AC_POWER"] = sum(v for v in self.ac_phases.values() if v is not None)
             self.reset(self.updated_ac_phases)
@@ -157,25 +174,25 @@ class PowerDataHandler:
                 self.final_data["TOTAL_POWER"], self.final_data["EFFICIENCY"] = self.process_data()
 
     def data_complete(self, phase_set, num_phases):
-        """Überprüft, ob alle Phasen vorhanden sind oder wenn Phasenanzahl nicht bekannt ist."""
+        """Checks whether all phases are present or the phase count is unknown."""
         if num_phases is None:
             return False
         return len(phase_set) >= num_phases
 
     def all_required_data_complete(self):
-        """Prüft, ob alle relevanten Werte für die Berechnung vorhanden sind."""
+        """Checks that all values needed for the calculation are present."""
         return all(key in self.final_data for key in ["AC_POWER", "AC_GRID_POWER", "DC_POWER", "PV_POWER"])
 
     def check_for_data(self):
         missing_data = []
 
-        # Prüfen, ob alle notwendigen Felder vorhanden sind
+        # Check that all required fields are present
         if self.checked_data.get("P_AC_consumption_L1") is None:
             missing_data.append("P_AC_consumption_L1")
         if self.num_ac_phases is None:
             missing_data.append("number_of_phases")
 
-        # Nur für 2 oder 3 Phasen:
+        # Only for 2 or 3 phases:
         if self.num_ac_phases is not None and self.num_ac_phases >= 2 and self.checked_data.get(
                 "P_AC_consumption_L2") is None:
             missing_data.append("P_AC_consumption_L2")
@@ -189,7 +206,7 @@ class PowerDataHandler:
         if self.num_grid_phases is None:
             missing_data.append("number_of_grid_phases")
 
-        # Nur für 2 oder 3 Phasen:
+        # Only for 2 or 3 phases:
         if self.num_grid_phases is not None and self.num_grid_phases >= 2 and self.checked_data.get(
                 "G_AC_consumption_L2") is None:
             missing_data.append("G_AC_consumption_L2")
@@ -197,7 +214,7 @@ class PowerDataHandler:
                 "G_AC_consumption_L3") is None:
             missing_data.append("G_AC_consumption_L3")
 
-        # Hier auch die PV_DC-Überprüfung und ggf. Initialisierung:
+        # Also the PV_DC check and, if needed, initialization here:
         if self.checked_data.get("PV_DC") is None:
             self.final_data["PV_DC"] = 0
             # missing_data.append("PV_DC")
@@ -268,17 +285,17 @@ class PowerDataHandler:
         return self.last_loss_efficiency
 
     def is_complete(self, phase_set, num_phases):
-        """Überprüft, ob alle Phasen im Set aktualisiert wurden."""
+        """Checks whether all phases in the set were updated."""
         required_phases = {f"L{i + 1}" for i in range(num_phases)}
         return required_phases.issubset(phase_set)
 
     def reset(self, phase_set):
-        """Setzt das Phase-Set zurück, nachdem die Berechnung abgeschlossen ist."""
-        phase_set.clear()  # Alle Phasen in diesem Set zurücksetzen
+        """Resets the phase set after the calculation completes."""
+        phase_set.clear()  # clear all phases in this set
 
     def get_power(self, power_type):
         """
-        Gibt den aggregierten Power-Wert für den angegebenen Typ zurück:
+        Returns the aggregated power value for the given type:
           - "PV_POWER": Summe aus PV_DC und allen PV_AC-Werten
           - "AC_GRID_POWER": Aggregierte Grid-Leistung
           - "AC_POWER": Aggregierte AC-Leistung
@@ -328,6 +345,9 @@ class PowerConsumptionBase:
         self.ws_server = None
         self.logger = CustomLogger()
         self.statsmanager = StatsManager()
+        # Grid demand tracker (demand charge): measures the monthly
+        # 15-min peak from the measured grid import, read-only.
+        self.grid_demand = GridDemandTracker(self.statsmanager)
         self.running = False
         self.last_minute = None
         self.last_value = None  # Last power value in watts
@@ -335,11 +355,30 @@ class PowerConsumptionBase:
         self.last_dc_value = 0
         self.last_time = None   # Last timestamp (seconds since epoch)
         self.current_price = 0
+        # Shadow-tariff current price (comparison only, e.g. spot
+        # next to an active zone tariff). None = shadow off/never
+        # fed -> no shadow costs accumulate. Fed by seusscore from
+        # the shadow item list each cycle.
+        self.current_shadow_price = None
+        # Today's full hourly price curves (fed by seusscore each
+        # cycle) for the retroactive today-so-far shadow cost: the
+        # shadow FEED may have started mid-day, but both tariffs'
+        # prices for all of today are known, and the active per-hour
+        # costs are stored -- so today's shadow cost can be computed
+        # for the WHOLE day-so-far, matching Grid Cost today-so-far.
+        self.active_hourly_prices_today = None
+        self.shadow_hourly_prices_today = None
 
         self.hourly_wh = 0          # Consumption for the current hour in kWh
         self.hour_grid_wh = 0
         self.energy_costs_by_hour = {}
         self.energy_costs_by_day = {}    # ISO-date-keyed: "2026-04-27" -> €
+        # Parallel shadow-tariff accounting (same grid Wh at shadow
+        # prices): the monthly stats page shows what the SAME imports
+        # would have cost under the shadow tariff -- the difference
+        # is the price-only saving of the active tariff.
+        self.energy_costs_shadow_by_hour = {}
+        self.energy_costs_shadow_by_day = {}
         self.consumption_wh_by_day = {}  # ISO-date-keyed daily totals (Wh)
         self.grid_wh_by_day = {}
         self.grid_export_wh_by_day = {}
@@ -388,6 +427,12 @@ class PowerConsumptionBase:
         # tiles; they don't drive any control decisions.
         self.daily_loss_wh = 0
         self.daily_imbalance_wh = 0
+        # Rolling-window realtime buckets: minute_epoch -> [input_Wh,
+        # usable_Wh] with the same input/usable definition as the
+        # daily diagnostic. RAM-only (rebuilt within minutes after a
+        # restart); drives realtime loss/efficiency instead of the
+        # jittery instantaneous frame ratio.
+        self._rolling_buckets = {}
         # Per-hour Wh breakdown for today (key "0".."23"). Reset on
         # day-rollover. Lets the stats UI show in WHICH hour a negative
         # imbalance accumulates -- nights with no PV vs days with PV
@@ -456,6 +501,56 @@ class PowerConsumptionBase:
         # to crash update() via float(None).
         if current_price is not None:
             self.current_price = current_price
+
+    def set_shadow_current_price(self, current_price):
+        # Shadow counterpart of set_current_price: keep the last
+        # known shadow price on transient None (no item covering
+        # "now"); stays None until the shadow feed delivers once.
+        if current_price is not None:
+            self.current_shadow_price = current_price
+
+    def set_hourly_prices_today(self, active_prices, shadow_prices):
+        """Feed today's full hourly price curves ({hour: ct/kWh})
+        for the retroactive shadow-cost computation. Either dict
+        may be None (feed unavailable) -- the retro value then
+        stays unavailable and callers fall back to covered-period
+        sums."""
+        if isinstance(active_prices, dict) and active_prices:
+            self.active_hourly_prices_today = {
+                int(h): float(p) for h, p in active_prices.items()
+                if p is not None}
+        if isinstance(shadow_prices, dict) and shadow_prices:
+            self.shadow_hourly_prices_today = {
+                int(h): float(p) for h, p in shadow_prices.items()
+                if p is not None}
+
+    def retro_shadow_cost_today_cents(self):
+        """Today-so-far shadow cost (cents) recomputed over ALL
+        hours with active cost data: sum_h active_cost_h *
+        (shadow_price_h / active_price_h). The active per-hour
+        costs already encode the grid kWh per hour, so this values
+        the SAME imports at shadow prices for the full day-so-far
+        -- comparable to Grid Cost today-so-far, unlike the
+        feed-start partial sum. None when either price curve is
+        missing."""
+        act_p = self.active_hourly_prices_today
+        sh_p = self.shadow_hourly_prices_today
+        if not act_p or not sh_p or not self.energy_costs_by_hour:
+            return None
+        total = 0.0
+        seen = False
+        for h_str, cost_c in self.energy_costs_by_hour.items():
+            try:
+                h = int(h_str)
+                ap = act_p.get(h)
+                sp = sh_p.get(h)
+                if ap is None or sp is None or ap <= 0:
+                    continue
+                total += (cost_c or 0) * (sp / ap)
+                seen = True
+            except (TypeError, ValueError):
+                continue
+        return total if seen else None
 
     @staticmethod
     def _today_iso():
@@ -599,6 +694,7 @@ class PowerConsumptionBase:
         self._session_pending_flip_until = None
 
         energy_costs_by_hour = self.statsmanager.get_data("powerconsumption", "energy_costs_by_hour")
+        energy_costs_shadow_by_hour = self.statsmanager.get_data("powerconsumption", "energy_costs_shadow_by_hour")
 
         # All `*_by_day` dicts are now keyed by ISO-date. Earlier builds
         # used tm_yday integers, which silently overwrote across years.
@@ -616,6 +712,7 @@ class PowerConsumptionBase:
         raw_battery_discharge = self.statsmanager.get_data("powerconsumption", "battery_discharge_wh_by_day") or {}
         raw_loss = self.statsmanager.get_data("powerconsumption", "loss_wh_by_day") or {}
         raw_imbalance = self.statsmanager.get_data("powerconsumption", "imbalance_wh_by_day") or {}
+        raw_shadow_costs = self.statsmanager.get_data("powerconsumption", "energy_costs_shadow_by_day") or {}
         # Legacy throughput dict, used as fallback if the new split
         # dicts haven't been populated yet (first load after upgrade).
         raw_battery_throughput = self.statsmanager.get_data("powerconsumption", "battery_throughput_wh_by_day") or {}
@@ -635,6 +732,11 @@ class PowerConsumptionBase:
         }
         self.imbalance_wh_by_day = {
             k: v for k, v in raw_imbalance.items()
+            if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
+        }
+        # Shadow costs are a new field -- ISO keys only, like loss.
+        self.energy_costs_shadow_by_day = {
+            k: v for k, v in raw_shadow_costs.items()
             if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
         }
         # If neither split dict has data but the legacy throughput dict
@@ -690,6 +792,8 @@ class PowerConsumptionBase:
             f"Loaded battery_discharge_wh_by_day: {self.battery_discharge_wh_by_day}")
 
         self.energy_costs_by_hour = energy_costs_by_hour if energy_costs_by_hour else {}
+        self.energy_costs_shadow_by_hour = (
+            energy_costs_shadow_by_hour if energy_costs_shadow_by_hour else {})
         current_hour_grid_wh = self.statsmanager.get_data("powerconsumption", "current_hour_grid_wh")
         if current_hour_grid_wh and current_hour_grid_wh[1] == self.current_hour:
             self.hour_grid_wh = current_hour_grid_wh[0]
@@ -699,6 +803,8 @@ class PowerConsumptionBase:
     def save_data(self, logging=False):
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_hour", self.energy_costs_by_hour, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_day", self.energy_costs_by_day, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","energy_costs_shadow_by_hour", self.energy_costs_shadow_by_hour, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","energy_costs_shadow_by_day", self.energy_costs_shadow_by_day, save_data=False)
         # New per-day history dicts.
         self.statsmanager.set_status_data("powerconsumption","consumption_wh_by_day", self.consumption_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","grid_wh_by_day", self.grid_wh_by_day, save_data=False)
@@ -815,6 +921,11 @@ class PowerConsumptionBase:
 
         total_cost = sum(self.energy_costs_by_hour.values())
         self.energy_costs_by_day[yesterday_iso] = round(total_cost, 4)
+        # Seal the shadow day only if shadow prices were fed that day
+        # (an absent entry means "no shadow data", never a fake 0 €).
+        if self.energy_costs_shadow_by_hour:
+            self.energy_costs_shadow_by_day[yesterday_iso] = round(
+                sum(self.energy_costs_shadow_by_hour.values()), 4)
         self.consumption_wh_by_day[yesterday_iso] = round(self.daily_wh, 2)
         self.grid_wh_by_day[yesterday_iso] = round(self.daily_grid_wh, 2)
         self.grid_export_wh_by_day[yesterday_iso] = round(self.daily_grid_export_wh, 2)
@@ -828,6 +939,7 @@ class PowerConsumptionBase:
 
         # Reset the per-hour cost bucket for the new day.
         self.energy_costs_by_hour = {}
+        self.energy_costs_shadow_by_hour = {}
 
         # Trim history dicts to the configured retention window. We do
         # this once per day right after the rotation so old entries
@@ -860,6 +972,7 @@ class PowerConsumptionBase:
 
         history_dicts = [
             self.energy_costs_by_day,
+            self.energy_costs_shadow_by_day,
             self.consumption_wh_by_day,
             self.grid_wh_by_day,
             self.grid_export_wh_by_day,
@@ -993,15 +1106,23 @@ class PowerConsumptionBase:
             self.last_time = timestamp
             return
 
-        # Berechne den Wh-Verbrauch für diesen Zeitraum
+        # Grid demand tracker (demand charge): feed the PREVIOUS
+        # sample's grid import (import side only) so the integration
+        # matches the Wh computation below. Read-only measurement.
+        try:
+            self.grid_demand.feed(max(0.0, self.last_grid_value), timestamp)
+        except Exception as e:
+            self.logger.log.debug(f"grid demand feed failed: {e}")
+
+        # Compute the Wh consumption for this period
         wh = (self.last_value * time_diff)
         self.hourly_wh += wh  # Addiere zum aktuellen Stundenverbrauch
-        self.daily_wh += wh   # Update des täglichen Verbrauchs
+        self.daily_wh += wh   # daily consumption update
 
         grid_wh = (self.last_grid_value * time_diff)
         if grid_wh > 0.0:
             self.hour_grid_wh += grid_wh  # Addiere zum aktuellen Stundenverbrauch
-            self.daily_grid_wh += grid_wh   # Update des täglichen Verbrauchs
+            self.daily_grid_wh += grid_wh   # daily consumption update
         elif grid_wh < 0.0:
             # Negative grid power = export to grid. Track as positive Wh
             # (it's nicer to read "1234 Wh exported" than "-1234").
@@ -1163,6 +1284,20 @@ class PowerConsumptionBase:
         hkey = str(self.current_hour)
         self.loss_wh_by_hour_today[hkey] = self.loss_wh_by_hour_today.get(hkey, 0) + max(delta_wh, 0)
         self.imbalance_wh_by_hour_today[hkey] = self.imbalance_wh_by_hour_today.get(hkey, 0) + delta_wh
+        # Rolling-window buckets for realtime loss/efficiency: same
+        # input/usable powers as the daily diagnostic, integrated
+        # per minute. Averaging over the window removes the frame
+        # jitter of the instantaneous ratio (components arrive with
+        # skew; at night the % would otherwise swing 0-100).
+        if not hasattr(self, "_rolling_buckets"):
+            self._rolling_buckets = {}
+        _bkey = int(timestamp // 60)
+        _bucket = self._rolling_buckets.setdefault(_bkey, [0.0, 0.0])
+        _bucket[0] += input_p * time_diff
+        _bucket[1] += usable_p * time_diff
+        _cutoff = _bkey - 61
+        for _k in [k for k in self._rolling_buckets if k < _cutoff]:
+            del self._rolling_buckets[_k]
         self.logger.log.debug(
             f"Power balance tick: AC={ac_p:.0f}W grid={grid_p:.0f}W "
             f"battery={battery_p:.0f}W PV={pv_p:.0f}W -> input={input_p:.0f}W "
@@ -1174,6 +1309,11 @@ class PowerConsumptionBase:
         )
 
         self.energy_costs_by_hour[str(self.current_hour)] = (self.hour_grid_wh / 1000) * float(self.current_price or 0)
+        # Shadow twin: same running hour grid energy at the shadow
+        # price (only while a shadow price has ever been fed).
+        if self.current_shadow_price is not None:
+            self.energy_costs_shadow_by_hour[str(self.current_hour)] = (
+                self.hour_grid_wh / 1000) * float(self.current_shadow_price or 0)
 
         # Mirror today's running totals into the per-day history dicts
         # so the stats page can render "today" without waiting for the
@@ -1190,14 +1330,17 @@ class PowerConsumptionBase:
         self.loss_wh_by_day[today_iso] = round(self.daily_loss_wh, 2)
         self.imbalance_wh_by_day[today_iso] = round(self.daily_imbalance_wh, 2)
         self.energy_costs_by_day[today_iso] = round(sum(self.energy_costs_by_hour.values()), 4)
+        if self.energy_costs_shadow_by_hour:
+            self.energy_costs_shadow_by_day[today_iso] = round(
+                sum(self.energy_costs_shadow_by_hour.values()), 4)
 
         # Bestimme aktuelle Stunde und Tag
         current_hour = time.localtime(timestamp).tm_hour
         current_day = time.localtime(timestamp).tm_yday
 
-        # Überprüfe, ob ein neuer Tag begonnen hat
+        # Check whether a new day has started
         if current_day != self.current_day:
-            self.save_day()  # Speichere den täglichen Verbrauch
+            self.save_day()  # persist the daily consumption
             self.current_day = current_day
             # Reset all four daily running totals. Note that
             # daily_grid_wh used to NOT be reset here -- a bug that
@@ -1242,11 +1385,11 @@ class PowerConsumptionBase:
             # minutes of the new day doesn't restore yesterday's slot.
             self.save_data()
 
-        # Überprüfe, ob eine neue Stunde begonnen hat
+        # Check whether a new hour has started
         if current_hour != self.current_hour:
-            self.save_hour()  # Speichere den Durchschnitt für die letzte Stunde
+            self.save_hour()  # persist the average for the last hour
             self.current_hour = current_hour
-            self.hourly_wh = 0  # Setze den stündlichen Verbrauch zurück
+            self.hourly_wh = 0  # reset the hourly consumption
             self.hourly_start_time = timestamp
             self.hour_grid_wh = 0
 
@@ -1587,6 +1730,56 @@ class PowerConsumptionBase:
     def get_daily_imbalance_wh(self):
         """Returns the integrated daily signed imbalance in Wh (input - usable, signed)."""
         return self.daily_imbalance_wh
+
+    def get_rolling_loss_efficiency(self, window_minutes=15,
+                                    timestamp=None):
+        """Realtime loss/efficiency from integrated energy over a
+        rolling window (default 15 min), NOT the instantaneous frame
+        ratio. Returns a dict with input/usable Wh, signed imbalance
+        Wh, loss in W (clamped >= 0) and efficiency % (clamped
+        0-100). loss_w/efficiency_pct are None while the window has
+        too little data (<120 s coverage or <40 W average input) —
+        a percentage at night-time trickle power is meaningless.
+        Imbalance stays signed so sensor gaps remain visible."""
+        now = time.time() if timestamp is None else float(timestamp)
+        window_minutes = int(window_minutes)
+        end_minute = int(now // 60)
+        start_minute = end_minute - window_minutes + 1
+        buckets = getattr(self, "_rolling_buckets", {}) or {}
+        input_wh = 0.0
+        usable_wh = 0.0
+        first_minute = None
+        for m in range(start_minute, end_minute + 1):
+            b = buckets.get(m)
+            if b:
+                if first_minute is None:
+                    first_minute = m
+                input_wh += b[0]
+                usable_wh += b[1]
+        if first_minute is None:
+            coverage_s = 0.0
+        else:
+            coverage_s = max(
+                0.0, now - max(start_minute * 60.0, first_minute * 60.0))
+        avg_input_w = input_wh * 3600.0 / coverage_s if coverage_s > 0 else 0.0
+        meaningful = coverage_s >= 120.0 and avg_input_w >= 40.0
+        imbalance_wh = input_wh - usable_wh
+        loss_w = None
+        efficiency_pct = None
+        if meaningful:
+            loss_w = round(max(imbalance_wh, 0.0) * 3600.0 / coverage_s, 1)
+            if input_wh > 0:
+                efficiency_pct = round(
+                    max(0.0, min(100.0, usable_wh / input_wh * 100.0)), 1)
+        return {
+            "window_minutes": window_minutes,
+            "input_wh": round(input_wh, 1),
+            "usable_wh": round(usable_wh, 1),
+            "imbalance_wh": round(imbalance_wh, 1),
+            "loss_w": loss_w,
+            "efficiency_pct": efficiency_pct,
+            "coverage_s": int(coverage_s),
+        }
 
     def get_hour_grid_wh(self):
         """Returns the current hour's grid import in Wh."""

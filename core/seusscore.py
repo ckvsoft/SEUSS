@@ -58,6 +58,24 @@ class SEUSS:
         self.svs_thread = None
         self.ws_server = WebSocketServer()
         self.seuss_web = SEUSSWeb()
+        # Manual grid feed-in (UI slider): the latest cycle's essunit
+        # bridges to the process-wide SetpointKeeper singleton -- the
+        # essunit instances die per cycle, the keeper does not.
+        self._latest_essunit = None
+        try:
+            self.seuss_web.set_feedin_control(self._set_manual_feedin)
+        except Exception as e:
+            self.logger.log.debug(f"feed-in control wiring failed: {e}")
+        # Live demand-tracker status for /api/battery (see
+        # SEUSSWeb.set_grid_demand_status_provider): resolves the
+        # current power-consumption instance per call because it is
+        # recreated per essunit.
+        try:
+            self.seuss_web.set_grid_demand_status_provider(
+                self._live_grid_demand_status)
+        except Exception as e:
+            self.logger.log.debug(
+                f"grid-demand live-status wiring failed: {e}")
         self.power_consumption_manager = PowerConsumptionManager()
         self.statsmanager = StatsManager()
         self.statsmanager.remove_unused_datagroups()
@@ -67,6 +85,10 @@ class SEUSS:
         self.svs_thread_stop_flag = threading.Event()
         self.solardata = Solardata()
         self.items = Itemlist.create_item_list([])
+        # Persistent shadow-tariff Itemlist (display comparison only,
+        # see _load_shadow_items); created lazily on first use.
+        self._shadow_itemlist = None
+        self._shadow_backfill_done = False
         self.smartswitches = SmartSwitchesManager()
         self.smartswitches.turn_off_all()
         self.current_time = datetime.now()
@@ -74,6 +96,9 @@ class SEUSS:
     def handle_config_update(self, config_data):
         self.logger.log.info("Run checks while configuration was changed")
         self.load_configuration()
+        # Shadow provider may have changed -- allow a fresh backfill
+        # pass with the new shadow market's history.
+        self._shadow_backfill_done = False
         self.items.remove_all_items()
         self.smartswitches = SmartSwitchesManager()
         self.run_markets()
@@ -81,14 +106,130 @@ class SEUSS:
     def run_markets(self):
         self.items = self.update_items()
         self.seuss_web.set_item_list(self.items)
+        # Shadow tariff (comparison only, e.g. spot next to an active
+        # zone tariff): load the configured shadow market in parallel
+        # and hand it to the web layer for the chart ghost bars. Never
+        # touches the control item list above; a failed load keeps
+        # the previous shadow data (or none).
+        shadow_items = self._load_shadow_items()
+        if shadow_items is not None:
+            self.seuss_web.set_shadow_item_list(shadow_items)
+        self._backfill_shadow_costs()
         self.run_essunit()
+
+    def _backfill_shadow_costs(self):
+        """One-time backfill of missing past shadow-cost days.
+
+        The shadow cost accounting only runs while the shadow feed
+        is active, so statistics for earlier days have no shadow
+        counterpart. For an Awattar shadow (history API returns a
+        year of hourly prices in one request) compute each missing
+        day as grid_wh_day * daily-average shadow price (full fee
+        chain, like live Items) and WRITE it into
+        energy_costs_shadow_by_day -- from then on month/year
+        comparisons cover the full range. Daily-average based: an
+        honest estimate from daily totals (per-hour grid imports of
+        past days are not stored), labelled as such in the UI
+        titles. Runs once per process/config change; failures retry
+        at the next market run."""
+        if getattr(self, "_shadow_backfill_done", False):
+            return
+        name = str(getattr(self.config, "shadow_market", "") or "").strip()
+        if not name:
+            return
+        if name.lower() != "awattar":
+            # Only Awattar ships a usable history endpoint here;
+            # other shadows simply start accruing from activation.
+            self._shadow_backfill_done = True
+            return
+        try:
+            pc = self.power_consumption_manager.get_instance()
+            if pc is None:
+                return  # instance appears with the first essunit run
+            from datetime import date as _date
+            today_iso = _date.today().isoformat()
+            shadow_by_day = pc.energy_costs_shadow_by_day
+            grid_by_day = pc.grid_wh_by_day or {}
+            missing = sorted(
+                iso for iso in grid_by_day
+                if isinstance(iso, str) and iso < today_iso
+                and iso not in shadow_by_day)
+            if not missing:
+                self._shadow_backfill_done = True
+                return
+            info = self.config.get_market_info(name)
+            if not info:
+                self._shadow_backfill_done = True
+                return
+            loader = GenericLoaderFactory.create_loader("spotmarket", info)
+            if loader is None or not hasattr(
+                    loader, "load_history_daily_averages"):
+                self._shadow_backfill_done = True
+                return
+            averages = loader.load_history_daily_averages(
+                _date.fromisoformat(missing[0]),
+                _date.fromisoformat(missing[-1]))
+            if not averages:
+                return  # retry at the next market run
+            written = 0
+            for iso in missing:
+                avg_ct = averages.get(iso)
+                if avg_ct is None:
+                    continue
+                shadow_by_day[iso] = round(
+                    (grid_by_day.get(iso) or 0) / 1000.0 * float(avg_ct), 4)
+                written += 1
+            if written:
+                pc.save_data()
+                self.statsmanager.save_data(force=True)
+                self.logger.log.info(
+                    f"Shadow cost backfill: wrote {written} day(s) "
+                    f"({missing[0]}..{missing[-1]}) from Awattar history.")
+            self._shadow_backfill_done = True
+        except Exception as e:
+            self.logger.log.warning(
+                f"Shadow cost backfill failed: {e}")
+
+    def _load_shadow_items(self):
+        """Load the configured shadow market (config.shadow_market =
+        a markets[] entry name; empty = off) through the ORIGINAL
+        market machinery: a persistent second Itemlist instance run
+        via perform_update(primary_override=name) -- same refresh
+        triggers, backup-item retention and hourly collapse as the
+        active tariff, just no failback (shadow mode). Returns the
+        shadow item list, or None when off / never loaded. A failed
+        cycle keeps the previous shadow data (perform_update backup
+        semantics) and the next market run retries -- exactly like
+        the primary feed."""
+        name = str(getattr(self.config, "shadow_market", "") or "").strip()
+        if not name:
+            return None
+        try:
+            if not self.config.get_market_info(name):
+                self.logger.log.warning(
+                    f"Shadow market '{name}' not found in markets -- "
+                    f"shadow tariff off.")
+                return None
+            if getattr(self, "_shadow_itemlist", None) is None:
+                self._shadow_itemlist = Itemlist.create_item_list([])
+            items = self._shadow_itemlist.perform_update(
+                self._shadow_itemlist, primary_override=name)
+            self._shadow_itemlist = items
+            if not items.get_current_list():
+                return None
+            return items
+        except Exception as e:
+            self.logger.log.warning(
+                f"Shadow market '{name}' load failed: {e}")
+            return None
 
     def run_essunit(self):
         essunit = self.initialize_essunit()
         if essunit is not None:
-            # Resolve the control backend (classic register toggles)
-            # against the actual firmware. Logged once per change.
-            self._resolve_control_backend(essunit)
+            # Remember the latest instance for the web-side manual
+            # feed-in control (the slider bridges through it into the
+            # process-wide SetpointKeeper singleton).
+            self._latest_essunit = essunit
 
             unit_config = essunit.get_config()
             active_soc_limit = essunit.get_active_soc_limit()
@@ -145,18 +286,41 @@ class SEUSS:
                             self.logger.log.info(f"Update Active Soc Limit Status: {active_soc_limit}")
 
                         if abs(soc - check_limit) <= 1:
-                                # Auf gespeicherten Wert zurücksetzen und Delay beenden
+                                # Reset to the stored value and end the delay
                                 self._apply_active_soc_limit(essunit, check_limit)
                                 self.statsmanager.remove_data("ess_unit", "date_soc_limit", save_data=False)
                                 self.statsmanager.remove_data("ess_unit", "soc_limit", save_data=False)
                                 self.statsmanager.set_status_data("ess_unit", "soc_delay", 0)
 
             self.power_consumption_manager.update_instance(unit_config)
-            if self.ws_server:
-                power_consumption_instance = self.power_consumption_manager.get_instance()
-                if power_consumption_instance:
+            power_consumption_instance = self.power_consumption_manager.get_instance()
+            if power_consumption_instance:
+                if self.ws_server:
                     power_consumption_instance.set_ws_server(self.ws_server)
-                    power_consumption_instance.set_current_price(self.items.get_current_price(True))
+                power_consumption_instance.set_current_price(self.items.get_current_price(True))
+                # Shadow-tariff price feed for the parallel cost
+                # accounting (comparison only; None keeps last known).
+                try:
+                    _shadow = getattr(self, "_shadow_itemlist", None)
+                    if _shadow is not None:
+                        power_consumption_instance.set_shadow_current_price(
+                            _shadow.get_current_price(True))
+                    # Today's full hourly price curves (both tariffs)
+                    # for the retroactive today-so-far shadow cost.
+                    _act_today, _, _, _ = Itemlist.get_price_hour_lists(
+                        self.items.get_current_list())
+                    _sh_today = {}
+                    if _shadow is not None:
+                        _sh_today, _, _, _ = Itemlist.get_price_hour_lists(
+                            _shadow.get_current_list())
+                    power_consumption_instance.set_hourly_prices_today(
+                        _act_today or None, _sh_today or None)
+                except Exception:
+                    pass
+                # One-time shadow history backfill (flag-guarded;
+                # also retried here because at the first run_markets
+                # the power-consumption instance may not exist yet).
+                self._backfill_shadow_costs()
 
             # if essunit is not None:
             #    essunit.get_data()
@@ -183,7 +347,7 @@ class SEUSS:
         self.load_configuration()
         self.initialize_logging()
         self.config.observer.add_observer("seuss", self)
-        lasttime_minute = None  # Startwert bleibt None, damit die erste Ausführung sofort möglich ist
+        lasttime_minute = None  # stays None so the first run fires immediately
 
         try:
             while True:
@@ -432,9 +596,30 @@ class SEUSS:
         conditions_instance.evaluate_conditions(condition_discharging_result, "discharging")
         conditions_instance.evaluate_conditions(condition_switching_result, "switching")
 
+        # Grid demand limiter first: its shaving/gate verdict feeds
+        # the discharge gate applied in _apply_discharge below.
+        self._apply_demand_control(essunit)
+
         self.control_charging(essunit, condition_charging_result)
         self.control_discharging(essunit, condition_discharging_result)
         self.control_switching(condition_switching_result, essunit=essunit)
+
+        # Manual grid overlay guard refresh: an active slider state
+        # (feed-in OR the grid-neutral hold) must survive the floors --
+        # re-checked here each cycle (the slider command itself is
+        # guarded at set time). The price floor applies to a feed-in
+        # only; the SOC floor to both.
+        try:
+            if hasattr(essunit, "get_manual_feedin"):
+                active, manual_w = essunit.get_manual_feedin()
+                if active:
+                    allowed, reason = self._manual_feedin_guard(
+                        feedin=float(manual_w or 0.0) > 0)
+                    if not allowed and hasattr(essunit, "update_manual_guard"):
+                        essunit.update_manual_guard(allowed, reason)
+        except Exception as e:
+            self.logger.log.debug(
+                f"manual overlay guard refresh failed: {e}")
 
         # Expose the current decision + battery state to the web layer
         # (/api/battery for external consumers like the thermostat).
@@ -446,26 +631,90 @@ class SEUSS:
         self.items.log_items()
         self.no_data[0] = 0
 
-    def _resolve_control_backend(self, essunit):
+    def _manual_feedin_guard(self, feedin=True):
         """
-        Resolve + log the Victron control backend. Cheap enough to run
-        every cycle; only backend CHANGES are logged.
+        (allowed, reason) for the manual grid overlay -- ONE guard
+        truth for the slider command AND the per-cycle re-check:
+          * feed-in only: price <= 0 -> feeding would PAY to export
+          * always: SOC <= feedin_min_soc_percent -> the pack keeps
+            its reserve (also true for the grid-neutral hold: the
+            pack must serve the loads while the setpoint is 0)
         """
-        if not hasattr(essunit, "resolve_control_backend"):
-            return
         try:
-            backend = essunit.resolve_control_backend(self.config)
-            previous = getattr(essunit, "get_control_backend", lambda: None)()
-            essunit.set_control_backend(backend)
-            if backend != previous:
-                self.logger.log.info(
-                    f"Control backend: {backend}"
-                    + (f" (was {previous})" if previous is not None else "")
-                )
+            price = self.items.get_current_price(True)
+            if feedin:
+                if price is None:
+                    return False, "no price data"
+                try:
+                    price = float(price)
+                except (TypeError, ValueError):
+                    return False, "no valid price data"
+                if price <= 0.0:
+                    return False, f"price {price:g} ct <= 0 (feeding would pay)"
+            essunit = self._latest_essunit
+            if essunit is not None:
+                soc = essunit.get_soc()
+                if soc is not None:
+                    try:
+                        floor = float(getattr(
+                            self.config, "feedin_min_soc_percent", 25.0))
+                    except (TypeError, ValueError):
+                        floor = 25.0
+                    if float(soc) <= floor:
+                        return False, (
+                            f"SOC {float(soc):g}% <= feed-in floor "
+                            f"{floor:g}%")
+            return True, ""
         except Exception as e:
-            self.logger.log.warning(
-                f"Control backend resolution failed, keeping classic: {e}"
-            )
+            return False, f"guard check failed: {e}"
+
+    def _live_grid_demand_status(self):
+        """Fresh GridDemandTracker status for the web layer (runs in
+        the bottle thread): running-quarter average/elapsed and the
+        month peak as measured right now by the MQTT feed thread --
+        unlike the ess-state snapshot, which only refreshes per
+        5-minute evaluation cycle."""
+        pc = self.power_consumption_manager.get_instance()
+        tracker = getattr(pc, "grid_demand", None)
+        if tracker is None:
+            return None
+        return tracker.get_status()
+
+    def _set_manual_feedin(self, watts):
+        """
+        Web-slider callback (runs in the bottle thread): clamp to the
+        configured ceiling, run the guards, then command the keeper.
+        Slider protocol: -1 = deactivated, 0 = grid-neutral hold,
+        > 0 = feed-in. Returns a JSON-ready status dict for the UI.
+        """
+        essunit = self._latest_essunit
+        if essunit is None or not hasattr(essunit, "set_manual_feedin"):
+            return {"status": "error", "message": "no ESS unit available"}
+        try:
+            watts = float(watts)
+        except (TypeError, ValueError):
+            return {"status": "error", "message": "invalid watts value"}
+        if watts < 0.0:
+            # Deactivate: always allowed (release, needs no guard).
+            if not essunit.set_manual_feedin(-1.0):
+                return {"status": "error",
+                        "message": "manual grid overlay needs the "
+                                   "hub4 setpoint path"}
+            return {"status": "ok", "watts": -1.0}
+        try:
+            max_w = float(getattr(self.config, "feedin_max_w", 5000.0))
+        except (TypeError, ValueError):
+            max_w = 5000.0
+        if max_w > 0 and watts > max_w:
+            watts = max_w
+        allowed, reason = self._manual_feedin_guard(feedin=watts > 0)
+        if not allowed:
+            return {"status": "refused", "message": reason, "watts": -1.0}
+        if not essunit.set_manual_feedin(watts):
+            return {"status": "error",
+                    "message": "manual grid overlay needs the hub4 "
+                               "setpoint path"}
+        return {"status": "ok", "watts": watts}
 
     def _publish_ess_state(self, essunit, charge_result, discharge_result,
                            conditions_instance=None):
@@ -474,8 +723,30 @@ class SEUSS:
         via the StatsManager, so the thermostat endpoint costs zero
         disk writes (same SD-wear reasoning as the register topic).
         """
+        # Manual grid overlay (UI slider) state. It OUTRANKS the
+        # automatic modes in the keeper, so a "charging" decision must
+        # not be reported as charging while the overlay owns the
+        # setpoint -- the chart's observed truth would otherwise paint
+        # an hour green that never charged. mode "off" (deactivated),
+        # "neutral" (holding 0 W) or "feedin" (exporting the wattage).
+        manual_feedin = None
+        overlay_active = False
+        if essunit is not None and hasattr(essunit, "get_manual_feedin"):
+            try:
+                active, mw = essunit.get_manual_feedin()
+                mw = float(mw or 0.0)
+                overlay_active = bool(active)
+                manual_feedin = {
+                    "active": bool(active),
+                    "watts": round(mw, 1),
+                    "mode": ("off" if not active
+                             else "feedin" if mw > 0 else "neutral"),
+                }
+            except Exception:
+                manual_feedin = None
+
         state = "idle"
-        if charge_result.execute:
+        if charge_result.execute and not overlay_active:
             state = "charging"
         elif discharge_result.execute:
             state = "discharging"
@@ -488,6 +759,90 @@ class SEUSS:
             except Exception:
                 economic = None
 
+        # Per-quarter buy/skip projection for the chart's FUTURE
+        # hours. The live marginal above is only valid for the
+        # CURRENT quarter -- painted day-wide it vetoes every hour
+        # when the pack covers the horizon now ("all olive",
+        # 2026-10-05). RAM-only, same as the rest of the state.
+        economic_projection = None
+        if conditions_instance is not None and \
+                hasattr(conditions_instance, "get_economic_projection"):
+            try:
+                economic_projection = \
+                    conditions_instance.get_economic_projection()
+            except Exception:
+                economic_projection = None
+
+        # Grid tariff (demand charge) control state: config values plus
+        # the shaving flag the keeper is actually running with (the SOC
+        # floor was folded in this cycle). The measured quarter average /
+        # monthly peak are added by the keeper's demand tracker.
+        grid_demand = None
+        if getattr(self.config, "grid_tariff_enabled", False):
+            shaving = False
+            shaving_cap = 0.0
+            charge_cap = 0.0
+            try:
+                if essunit is not None and \
+                        hasattr(essunit, "get_demand_control"):
+                    dc = essunit.get_demand_control()
+                    if len(dc) > 1:
+                        charge_cap = dc[1]
+                    if len(dc) > 2:
+                        shaving = dc[2]
+                    if len(dc) > 3:
+                        shaving_cap = dc[3]
+            except Exception:
+                shaving = False
+                shaving_cap = 0.0
+                charge_cap = 0.0
+            try:
+                _hard_state = float(getattr(
+                    self.config, "grid_demand_peak_limit_w", 0.0) or 0.0)
+                _cap_state = float(shaving_cap or 0.0)
+            except (TypeError, ValueError):
+                _hard_state, _cap_state = 0.0, 0.0
+            _effective_cap = (
+                _cap_state if 0 < _cap_state < _hard_state else _hard_state)
+            grid_demand = {
+                "enabled": True,
+                "hard_limit_w": getattr(
+                    self.config, "grid_demand_peak_limit_w", 0.0),
+                # EFFECTIVE charge cap the keeper runs with (0 =
+                # bonus already lost / not configured -> charging
+                # may use up to the hard limit), not the raw config
+                # soft target.
+                "charge_target_w": charge_cap,
+                "shaving": bool(shaving),
+                "shaving_cap_w": _effective_cap,
+                "soft_shaving": bool(
+                    shaving and 0 < _cap_state < _hard_state),
+                "gate_open": bool(
+                    getattr(self, "_demand_gate_open", False)),
+            }
+            # Measured demand (running quarter average, monthly peak)
+            # from the powerconsumption tracker.
+            try:
+                pc = self.power_consumption_manager.get_instance()
+                tracker = getattr(pc, "grid_demand", None)
+                if tracker is not None:
+                    grid_demand.update(tracker.get_status())
+            except Exception:
+                pass
+
+        # Rolling realtime loss/efficiency (integrated energy over
+        # 15/60 min windows; None until enough data accumulated).
+        _roll15 = {}
+        _roll60 = {}
+        try:
+            _pc = self.power_consumption_manager.get_instance()
+            if _pc is not None and hasattr(
+                    _pc, "get_rolling_loss_efficiency"):
+                _roll15 = _pc.get_rolling_loss_efficiency(15) or {}
+                _roll60 = _pc.get_rolling_loss_efficiency(60) or {}
+        except Exception:
+            _roll15, _roll60 = {}, {}
+
         payload = {
             "state": state,
             "charge_condition": charge_result.condition,
@@ -499,13 +854,45 @@ class SEUSS:
                             if essunit is not None else None),
             "min_soc_percent": (essunit.get_battery_minimum_soc_limit()
                                 if essunit is not None else None),
-            "control_backend": (essunit.get_control_backend()
-                                if essunit is not None and
-                                hasattr(essunit, "get_control_backend")
-                                else "classic"),
+            # Kept for API compatibility; the backend selection was
+            # removed (firmware decides hub4 vs classic per cycle).
+            "control_backend": "classic",
+            "max_discharge_power_register": (
+                essunit.get_max_discharge_power_register()
+                if essunit is not None and hasattr(
+                    essunit, "get_max_discharge_power_register")
+                else None),
+            "max_discharge_power_config": (
+                essunit.get_max_discharge_power_config()
+                if essunit is not None and hasattr(
+                    essunit, "get_max_discharge_power_config")
+                else None),
             "charging_strategy": getattr(self.config, "charging_strategy", "cap"),
             "current_price": self.items.get_current_price(True),
             "economic": economic,
+            "economic_projection": economic_projection,
+            "consumption_reference": (
+                conditions_instance.get_consumption_reference()
+                if conditions_instance is not None and
+                hasattr(conditions_instance, "get_consumption_reference")
+                else None),
+            "manual_feedin": manual_feedin,
+            "grid_demand": grid_demand,
+            "system_name": (
+                essunit.get_system_name()
+                if essunit is not None and hasattr(
+                    essunit, "get_system_name") else None),
+            "ess_unit_id": (
+                getattr(essunit, "unit_id", None)
+                if essunit is not None else None),
+            "observation_only": bool(
+                self._is_observation_mode(essunit))
+            if essunit is not None else False,
+            "loss_15m_w": _roll15.get("loss_w"),
+            "efficiency_15m_pct": _roll15.get("efficiency_pct"),
+            "loss_60m_w": _roll60.get("loss_w"),
+            "efficiency_60m_pct": _roll60.get("efficiency_pct"),
+            "imbalance_15m_wh": _roll15.get("imbalance_wh"),
             "timestamp": TimeUtilities.get_now().isoformat(),
         }
         try:
@@ -524,11 +911,6 @@ class SEUSS:
         # configurations without any per-IP overrides, so existing setups
         # behave exactly as before.
         if self._smart_switches_have_per_ip_overrides():
-            if self._is_observation_mode(essunit):
-                self.logger.log.info(
-                    "[OBSERVATION] Would evaluate per-IP smartswitch logic"
-                )
-                return
             charging_count = getattr(
                 self.config, "number_of_lowest_prices_for_charging", 0
             ) or 0
@@ -664,6 +1046,135 @@ class SEUSS:
         except Exception:
             return False
 
+    def _apply_demand_control(self, essunit):
+        """
+        Push the grid demand limiter (demand charge) into the setpoint
+        keeper each cycle. The hard ceiling and soft charge cap are pure
+        config; the SHAVING permission folds the SOC floor in HERE because
+        the keeper has no SOC reading. This is grid-setpoint regulation,
+        which observation mode deliberately does NOT lock: the observer
+        lock covers only the Victron charge/discharge writers (and the
+        manual overlay at -1 deactivates itself).
+        """
+        self._demand_gate_open = False
+        if essunit is None or not hasattr(essunit, "set_demand_control"):
+            return
+        enabled = bool(getattr(self.config, "grid_tariff_enabled", False))
+        if not enabled:
+            try:
+                essunit.set_demand_control(0.0, 0.0, False)
+            except Exception as e:
+                self.logger.log.debug(
+                    f"demand control reset failed: {e}")
+            return
+        try:
+            hard = float(getattr(
+                self.config, "grid_demand_peak_limit_w", 0.0) or 0.0)
+            target = float(getattr(
+                self.config, "grid_demand_peak_target_w", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            hard, target = 0.0, 0.0
+        shaving = bool(getattr(self.config, "grid_demand_peak_shaving", False))
+        soc = None
+        venus_min_soc = None
+        # Month peak (closed blocks) drives BOTH soft-tier gates:
+        # the shaving cap below and the charge cap -- once a block
+        # has reached the soft target the bonus is gone for the
+        # month, and throttling our own charging to the soft
+        # target would be pointless (hard limit only).
+        month_peak_w = None
+        try:
+            pc = self.power_consumption_manager.get_instance()
+            tracker = getattr(pc, "grid_demand", None)
+            if tracker is not None:
+                month_peak_w = tracker.get_status().get("month_peak_w")
+        except Exception:
+            month_peak_w = None
+        from core.griddemand import effective_charge_cap_w
+        effective_charge_target_w = effective_charge_cap_w(
+            hard, target, month_peak_w)
+        # SOC cascade (example Venus 60 % / hard floor 65 % / soft
+        # floor 70 %): each function drains down to the NEXT
+        # boundary below its own --
+        #   normal discharge -> soft floor while the bonus is
+        #     reachable, else hard floor (Conditions reserve);
+        #   soft shaving -> hard floor (soft_stop_floor below);
+        #   hard shaving -> Venus minimum (hard_stop_floor below).
+        # The two config floors therefore do NOT stop their own
+        # tier: hard_stop is the Venus minimum read live, and the
+        # hard config floor is where SOFT shaving stops.
+        soft_stop_floor = None
+        if shaving:
+            try:
+                hard_floor_cfg = float(getattr(
+                    self.config,
+                    "grid_demand_peak_shaving_min_soc_percent", 30.0))
+            except (TypeError, ValueError):
+                hard_floor_cfg = 30.0
+            try:
+                soc = essunit.get_soc()
+            except Exception:
+                soc = None
+            try:
+                venus_min_soc = essunit.get_battery_minimum_soc_limit()
+            except Exception:
+                venus_min_soc = None
+            from core.griddemand import effective_soc_floor
+            # Soft stops at the effective HARD floor (config folded
+            # with Venus: a config below Venus collapses to Venus).
+            soft_stop_floor = effective_soc_floor(
+                hard_floor_cfg, venus_min_soc)
+            # Hard shaving drains to the Venus minimum itself; only
+            # an unknown Venus value falls back to the hard floor.
+            try:
+                hard_stop_floor = (
+                    float(venus_min_soc) if venus_min_soc is not None
+                    else soft_stop_floor)
+            except (TypeError, ValueError):
+                hard_stop_floor = soft_stop_floor
+            # Protect the pack: no forced discharge at/below the
+            # Venus minimum, and none when SOC is unknown.
+            if soc is None:
+                shaving = False
+            else:
+                try:
+                    shaving = float(soc) > hard_stop_floor
+                except (TypeError, ValueError):
+                    shaving = False
+        # Two-tier cap: the soft bonus tier (target under the hard
+        # limit) while the bonus is still reachable this month and
+        # the SOC sits above the hard floor (soft drains down to
+        # it; below it the hard cap applies). Any doubt -> hard cap.
+        shaving_cap_w = hard
+        if shaving and bool(getattr(
+                self.config, "grid_demand_peak_soft_shaving", False)):
+            from core.griddemand import effective_shaving_cap_w
+            shaving_cap_w = effective_shaving_cap_w(
+                hard, target, True, soc, soft_stop_floor, month_peak_w)
+        # SD discharge-gate demand: peak shaving needs the pack
+        # physically allowed to discharge. Open the gate only when
+        # shaving is armed (SOC above the Venus minimum) AND the running 15-min
+        # block average already heads for the effective cap (>70% of
+        # it — the soft tier when reachable, else the hard limit) —
+        # normal quarters stay gate-closed so HOLD cannot drain the
+        # pack through the estimator gap. Unknown data -> closed.
+        if shaving and hard > 0.0:
+            try:
+                pc = self.power_consumption_manager.get_instance()
+                tracker = getattr(pc, "grid_demand", None)
+                if tracker is not None:
+                    q_avg = float(
+                        tracker.get_status().get("quarter_avg_w") or 0.0)
+                    cap = shaving_cap_w if shaving_cap_w > 0.0 else hard
+                    self._demand_gate_open = q_avg > 0.7 * cap
+            except Exception:
+                self._demand_gate_open = False
+        try:
+            essunit.set_demand_control(
+                hard, effective_charge_target_w, shaving, shaving_cap_w)
+        except Exception as e:
+            self.logger.log.warning(f"Grid demand control failed: {e}")
+
     def _apply_charge(self, essunit, state):
         if essunit is None:
             return
@@ -683,6 +1194,17 @@ class SEUSS:
             )
             return
         essunit.set_discharge(state)
+        # Physical SD gate: open for planned discharge OR when peak
+        # shaving needs the pack (running quarter average heading
+        # for the demand limit, computed in _apply_demand_control).
+        if hasattr(essunit, "set_discharge_gate"):
+            try:
+                essunit.set_discharge_gate(
+                    str(state).lower() == "on"
+                    or bool(getattr(self, "_demand_gate_open", False)))
+            except Exception as e:
+                self.logger.log.debug(
+                    f"discharge gate failed: {e}")
 
     def _apply_active_soc_limit(self, essunit, value):
         if essunit is None:
@@ -696,17 +1218,12 @@ class SEUSS:
 
     def _apply_smartswitches(self, turn_on, essunit=None):
         """
-        Smartswitches don't belong to a single essunit, but they're part
-        of the same control decision. We treat them as observation-bound
-        when ANY essunit currently in scope is in observation mode --
-        the typical setup has one essunit, so this is a clean rule.
+        Smartswitches are independent actuators (their own relays and
+        loads) -- they have nothing to do with the Venus/ESS unit, so
+        observation mode does NOT bind them: they switch as decided.
+        The observer lock covers only the Victron charge/discharge
+        writers in _apply_charge/_apply_discharge/_apply_active_soc_limit.
         """
-        if self._is_observation_mode(essunit):
-            self.logger.log.info(
-                f"[OBSERVATION] Would turn smartswitches "
-                f"{'on' if turn_on else 'off'}"
-            )
-            return
         if turn_on:
             self.smartswitches.turn_on_all()
         else:

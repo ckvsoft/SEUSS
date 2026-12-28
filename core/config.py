@@ -57,6 +57,11 @@ class Config(Singleton):
         # Tariff / price-feed resolution
         # ------------------------------------------------------------------
         "tariff_resolution": "hourly",
+        # VAT (Umsatzsteuer) in percent, applied as a single multiplier on
+        # the FINAL net total (spot + all fees + grid fee). 0 (default) =
+        # off -> prices exclude tax (historical behaviour). 20 = Austrian
+        # standard rate -> every displayed/compared price is gross.
+        "vat_percent": 0.0,
         # ------------------------------------------------------------------
         # Charging-strategy constants (both modes). The strategy switch
         # and the cap/limit knobs live in the prices block below; these
@@ -71,16 +76,37 @@ class Config(Singleton):
         # against the displaced price. Victron's SystemEfficiency default
         # is 0.90.
         "round_trip_efficiency": 0.90,
+        # Where the economic rule gets its round-trip efficiency:
+        # "config" (default) uses the scalar above; "measured" derives
+        # it from the last 14 complete days of battery charge/discharge
+        # energies in the statistics (discharge/charge Wh, clamped
+        # [0.5, 1.0], needs >= 50 kWh charged in the window), falling
+        # back to the config value until enough history exists. The
+        # same value is used on both sides (charging cost and
+        # delivered supply), so the loss accounting stays symmetric.
+        "round_trip_efficiency_source": "config",
+        # Battery wear cost (ct/kWh discharged) for the economic
+        # rule's loss accounting: the effective cost of a charged
+        # kWh is buy_price / round_trip_efficiency + wear. 0 (default)
+        # = wear ignored -- at typical household cycling (~150-350
+        # equivalent full cycles/year against a multi-thousand-cycle
+        # rating) the effect is negligible; set it only if you want
+        # marginal arbitrage trades to clear a wear hurdle.
+        "battery_wear_cost_ct_per_kwh": 0.0,
+        # Simulation shadow comparison (economic strategy): when ON,
+        # each charging evaluation also reads the chronological
+        # projection's verdict for the CURRENT quarter and logs a
+        # line whenever it disagrees with the live marginal rule.
+        # Pure observation -- the projection never controls anything
+        # while this is enabled; it gathers the evidence needed
+        # before the live decision may switch to the simulation.
+        "economic_simulation_shadow": False,
         # ------------------------------------------------------------------
         # Charging skips -- cap-strategy helper group. In the economic
         # strategy several of these are subsumed by the marginal-price
         # rule and dormant; the editor hides cap-only flags there.
         # ------------------------------------------------------------------
-        # DEPRECATED: replaced by skip_charge_when_battery_covers_expensive_phase
-        "skip_charge_when_battery_sufficient": False,
-        # DEPRECATED: never useful in practice, replaced
-        "skip_charge_when_battery_covers_overnext": False,
-        # New: abort charge when the battery covers the entire upcoming
+        # Abort charge when the battery covers the entire upcoming
         # expensive phase until the next charge cluster (any price).
         "skip_charge_when_battery_covers_expensive_phase": False,
         # New: skip the current charge attempt when a STRICTLY cheaper
@@ -100,6 +126,11 @@ class Config(Singleton):
         # resume/trip oscillation at the boundary (5-min grid-charge
         # bursts). 0 restores the old zero-width band.
         "soc_target_resume_gap_percent": 2.0,
+        # Trip tolerance below the SOC target: the abort trips at
+        # (target - tolerance), e.g. 84 % for an 85 % target at the
+        # default 1.0. Set 0 to charge right up to the target; the
+        # resume gap above still prevents trip/resume oscillation.
+        "soc_target_tolerance_percent": 1.0,
         # New: skip charging the current quarter when at least one
         # upcoming quarter is priced below zero AND the battery will
         # have enough headroom to absorb it (current free Wh +
@@ -110,16 +141,6 @@ class Config(Singleton):
         # ------------------------------------------------------------------
         # Gates / control
         # ------------------------------------------------------------------
-        # Victron control backend:
-        #   "auto"        -- classic (default; kept for old config.json
-        #                    files, resolves to classic).
-        #   "classic"     -- toggles Schedule/Charge Day + MaxDischargePower
-        #                    (localsettings, SD-backed writes).
-        # The former "dynamic_ess" backend was removed 2026-10: its
-        # leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        # scheduled charging on VenusOS 3.7x. Legacy values resolve to
-        # classic.
-        "control_backend": "auto",
         "delay_grid_charging_below_active_soc_limit": False,
         # Discharge fall-through for vetoed charge windows ("olive
         # hours"): when a charge window matches (block rule true) but a
@@ -136,6 +157,16 @@ class Config(Singleton):
         # phase, prioritise discharge to the most expensive blocks only;
         # cheaper expensive-phase hours fall back to grid.
         "smart_discharge_priority_to_expensive_hours": False,
+        # Peak-shaving only (opt-in): NO price-based discharge at all.
+        # The expensive-hour discharge blocks AND the surplus rule are
+        # both suppressed, so the battery is never granted to serve the
+        # house load for price reasons. The only remaining discharge
+        # is the grid demand limiter below (grid_demand_peak_shaving):
+        # in HOLD/CHARGE the keeper clamps the grid setpoint to the
+        # peak limit and the pack covers the excess above it. Grid
+        # charging (reserve refill) is unchanged. Default OFF = the
+        # historical behaviour (discharge in expensive hours).
+        "peak_shaving_only": False,
         # Setpoint-Keeper refresh cadence (seconds). On hub4 firmware
         # (Venus 3.5x+) charging is driven through the RAM grid-
         # setpoint override (/hub4/0/Overrides/Setpoint): SEUSS
@@ -144,6 +175,94 @@ class Config(Singleton):
         # write; 30 s refreshes it 6x inside that TTL. Clamped to
         # [5, 120].
         "setpoint_refresh_seconds": 30,
+        # Manual grid feed-in (UI slider, "send W into the grid"):
+        # the slider ceiling (W) -- a plain UI range, NOT a device
+        # query: commanding more than the system can deliver simply
+        # self-regulates at the physical cap. feedin_min_soc_percent
+        # is the SOC floor at which an active feed-in auto-stops
+        # (the pack keeps its reserve). The price guard is fixed,
+        # not configurable: feeding at price <= 0 means PAYING to
+        # export. Guards are re-checked every evaluation cycle.
+        "feedin_max_w": 5000.0,
+        "feedin_min_soc_percent": 25.0,
+        # ------------------------------------------------------------------
+        # Grid tariff (Austria, from ~2027)
+        # ------------------------------------------------------------------
+        # Master switch: the demand-charge limiter (monthly 15-minute
+        # peak) and the time-of-day grid-fee windows (SNAP/WiNAP) are
+        # OPT-IN. Everything below stays configurable because the
+        # regulation is still a draft and the grid operators keep moving
+        # the thresholds.
+        "grid_tariff_enabled": False,
+        # Hard ceiling for grid import (W). SEUSS keeps the grid setpoint
+        # at or below this in every mode (charge/HOLD). With peak-shaving
+        # on, the battery discharges the excess of an uncontrollable house
+        # load. The monthly maximum 15-minute average can therefore never
+        # exceed this -- that is the "never exceed" guarantee.
+        "grid_demand_peak_limit_w": 10000.0,
+        # Soft target (W): the "bonus under 5 kW" tier. While the
+        # bonus is still reachable this month (closed-block peak
+        # below this), the CHARGE path aims for it (grid-charging
+        # throttled so charge + house stays at/below this) and the
+        # battery shaves house peaks down to it when the soft tier
+        # below is enabled. Once a closed block has reached this
+        # target the bonus is gone: the charge cap falls away and
+        # charging may use up to the hard limit. 0 disables the
+        # soft tier entirely (the hard limit still applies).
+        "grid_demand_peak_target_w": 5000.0,
+        # Let the battery shave house peaks: when the load alone would
+        # exceed the limit, discharge the difference. SOC cascade
+        # (Venus 60 / hard 65 / soft 70 example): soft shaving drains
+        # down to the hard floor below, hard shaving drains down to
+        # the Venus minimum. Off = charge is still capped, but the
+        # battery is never forced to discharge for peak-shaving.
+        "grid_demand_peak_shaving": False,
+        # Hard-floor boundary (%): where SOFT shaving stops (below
+        # it only the hard tier defends, down to the Venus minimum)
+        # and where the NORMAL discharge stops once the soft bonus
+        # is lost. It does NOT stop hard shaving -- that drains to
+        # the Venus minimum read live from the ESS unit.
+        "grid_demand_peak_shaving_min_soc_percent": 30.0,
+        # Soft (bonus) tier of the peak shaving (opt-in): two-tier
+        # demand charge -- staying under grid_demand_peak_target_w
+        # (e.g. 5 kW) all month earns the lower network fee, while
+        # exceeding grid_demand_peak_limit_w (e.g. 10 kW) even once
+        # triggers the penalty tariff for the whole month. The soft
+        # tier therefore shaves house peaks down to the TARGET as
+        # well, but ONLY while the bonus is still reachable (closed-
+        # block month peak below the target), and it drains down
+        # to the HARD floor below -- not to the soft floor. A
+        # single block over the target closes the bonus for the
+        # month; from then on only the hard limit is defended
+        # (down to the Venus minimum).
+        "grid_demand_peak_soft_shaving": False,
+        # Soft-floor boundary (%): where the NORMAL discharge
+        # stops while the soft bonus is still reachable (the
+        # reserve the soft tier then spends down to the hard
+        # floor). It does NOT stop soft shaving -- that drains to
+        # the hard floor. Set it above the hard floor for the
+        # descending cascade (soft 70 > hard 65 > Venus 60).
+        "grid_demand_peak_soft_shaving_min_soc_percent": 50.0,
+        # Always refill to the reserve boundary (opt-in): while on,
+        # whenever the SOC sits below the normal-discharge reserve
+        # (soft floor while the bonus is reachable, else hard
+        # floor), SEUSS charges immediately -- regardless of time
+        # and price -- until the boundary is reached again. The
+        # demand caps in the keeper still apply. Default off: the
+        # reserve then only stops the discharge, refill happens via
+        # the normal price windows / PV.
+        "grid_demand_reserve_hold": False,
+        # Grid work price (ct/kWh): the per-kWh energy component of the
+        # network fee, plus the zone discount (%) and the two Austrian
+        # low-price windows SNAP (Apr-Sep, 10-16h) and WiNAP (Oct-Mar,
+        # 23-05h; only from the 2027/28 winter season). When set (and
+        # the tariff is enabled) it is added to
+        # every price automatically; a market may instead place it via
+        # the {grid_fee} token in its fee expression (no double count).
+        "grid_work_price_ct": 0.0,
+        "grid_zone_discount_percent": 20.0,
+        "grid_zone_snap_enabled": True,
+        "grid_zone_winap_enabled": True,
         # ------------------------------------------------------------------
         # Solar forecast adjustment
         # ------------------------------------------------------------------
@@ -190,8 +309,7 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": -90,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
+                "total_area": 8,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
@@ -209,8 +327,7 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": 0,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
+                "total_area": 8,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
@@ -228,8 +345,7 @@ class Config(Singleton):
                 "angle": 0,
                 "direction": 90,
                 "totPower": 1.6,
-                "total_area": 0,
-                "efficiency": 20,
+                "total_area": 8,
                 "damping_morning": 0,
                 "damping_evening": 0,
                 # Horizon profile [[azimuth_deg, elevation_deg], ...] --
@@ -244,6 +360,7 @@ class Config(Singleton):
         "ess_unit": [
             {
                 "name": "Victron",
+                "device_type": "vebus",
                 "use_vrm": False,
                 "unit_id": "",
                 "ip_address": "venus.local",
@@ -254,6 +371,13 @@ class Config(Singleton):
                 "enabled": False
             }
         ],
+        # Shadow tariff for comparison only (empty = off): name of a
+        # markets[] entry loaded in parallel purely for DISPLAY --
+        # e.g. a spot-market provider next to an active zone tariff,
+        # drawn as offset ghost bars behind the chart bars so a
+        # cheaper spot hour is visible at a glance. Never steers
+        # charging/discharging; a dead feed just hides the shadow.
+        "shadow_market": "",
         "markets": [
             {
                 "name": "Awattar",
@@ -275,6 +399,19 @@ class Config(Singleton):
                 "name": "Tibber",
                 "api_token": "enter_your_tibber_apikey_here",
                 "price_unit": "energy",
+                "fee": "",
+                "primary": False,
+                "enabled": False
+            },
+            {
+                # Local, network-free provider for a fixed time-of-use
+                # tariff (HT/NT, night tariff, ...). Prices are NET
+                # ct/kWh; the usual fee/vat/grid-fee chain applies.
+                # Example values -- edit before enabling.
+                "name": "Zonetariff",
+                "zones_summer": "00:00-06:00=22.0; 06:00-22:00=31.0; 22:00-24:00=24.0",
+                "zones_winter": "00:00-06:00=25.0; 06:00-22:00=34.0; 22:00-24:00=27.0",
+                "summer_months": "4-9",
                 "fee": "",
                 "primary": False,
                 "enabled": False
@@ -348,6 +485,7 @@ class Config(Singleton):
             self.log_file_path = ""
             self.log_level = "INFO"
             self.failback_market = ""
+            self.shadow_market = ""
             self.config_data = {}
             self.markets = []
             self.pv_panels = []
@@ -367,24 +505,27 @@ class Config(Singleton):
             self.time_zone = "Europe/Vienna"
             self.use_second_day = False
             self.tariff_resolution = "hourly"
+            # VAT multiplier (0 = off). Real value read by load_config.
+            self.vat_percent = 0.0
             # Top-level boolean flags. Defaults are duplicated in
             # DEFAULT_CONFIG_TEMPLATE; the load_config loop reads them
             # from the actual config.json on startup.
             self.use_solar_forecast_to_abort = False
-            self.skip_charge_when_battery_sufficient = False
-            self.skip_charge_when_battery_covers_overnext = False
             self.skip_charge_when_battery_covers_expensive_phase = False
             self.skip_charge_when_cheaper_cluster_coming = False
             self.skip_charge_for_upcoming_negative_prices = False
             self.smart_discharge_priority_to_expensive_hours = False
+            self.peak_shaving_only = False
             self.delay_grid_charging_below_active_soc_limit = False
             self.discharge_fallthrough_on_charge_veto = False
             # Charging strategy / economic-rule defaults (mirrored in
             # DEFAULT_CONFIG_TEMPLATE; load_config reads the real values).
             self.charging_strategy = "cap"
             self.economic_price_ceiling = 60
-            self.control_backend = "auto"
             self.round_trip_efficiency = 0.90
+            self.round_trip_efficiency_source = "config"
+            self.battery_wear_cost_ct_per_kwh = 0.0
+            self.economic_simulation_shadow = False
             # Days of per-day history to retain (energy_costs_by_day,
             # consumption_wh_by_day, etc.). 400 covers a full year-over-
             # year comparison plus a month buffer. Set to 0 to disable
@@ -399,9 +540,26 @@ class Config(Singleton):
             self.solar_adj_ewma_alpha = 0.3
             self.cheaper_cluster_min_reserve_hours = 2.0
             self.soc_target_resume_gap_percent = 2.0
+            self.soc_target_tolerance_percent = 1.0
+            self.feedin_max_w = 5000.0
+            self.feedin_min_soc_percent = 25.0
             self.solar_adj_min_theoretical_wh = 1000.0
             self.solar_adj_min_sun_hours = 4.0
             self.solar_adj_max_daily_change = 0.20
+            # Grid tariff (demand charge + SNAP/WiNAP). Defaults mirror
+            # DEFAULT_CONFIG_TEMPLATE; load_config reads the real values.
+            self.grid_tariff_enabled = False
+            self.grid_demand_peak_limit_w = 10000.0
+            self.grid_demand_peak_target_w = 5000.0
+            self.grid_demand_peak_shaving = False
+            self.grid_demand_peak_shaving_min_soc_percent = 30.0
+            self.grid_demand_peak_soft_shaving = False
+            self.grid_demand_peak_soft_shaving_min_soc_percent = 50.0
+            self.grid_demand_reserve_hold = False
+            self.grid_work_price_ct = 0.0
+            self.grid_zone_discount_percent = 20.0
+            self.grid_zone_snap_enabled = True
+            self.grid_zone_winap_enabled = True
             self.load_config()
             self.update_config_with_template()
 
@@ -466,14 +624,20 @@ class Config(Singleton):
         # baked into _init. These are not part of the `prices` block.
         for attr, default in (
             ("use_solar_forecast_to_abort", False),
-            ("skip_charge_when_battery_sufficient", False),
-            ("skip_charge_when_battery_covers_overnext", False),
             ("skip_charge_when_battery_covers_expensive_phase", False),
             ("skip_charge_when_cheaper_cluster_coming", False),
             ("skip_charge_for_upcoming_negative_prices", False),
             ("smart_discharge_priority_to_expensive_hours", False),
+            ("peak_shaving_only", False),
             ("delay_grid_charging_below_active_soc_limit", False),
             ("discharge_fallthrough_on_charge_veto", False),
+            ("economic_simulation_shadow", False),
+            ("grid_tariff_enabled", False),
+            ("grid_demand_peak_shaving", False),
+            ("grid_demand_peak_soft_shaving", False),
+            ("grid_demand_reserve_hold", False),
+            ("grid_zone_snap_enabled", True),
+            ("grid_zone_winap_enabled", True),
         ):
             raw = config_data.get(attr, default)
             # Accept both real bools and the string "off"/"on" that the
@@ -496,20 +660,11 @@ class Config(Singleton):
             strategy = strategy.strip().lower()
         self.charging_strategy = strategy if strategy in ("cap", "economic") else "cap"
 
-        # Control backend selection (classic toggles vs Dynamic ESS
-        # schedules). "auto" is resolved at runtime against the actual
-        # firmware capabilities (see essunit.resolve_control_backend).
-        backend = config_data.get("control_backend", "auto")
-        if isinstance(backend, str):
-            backend = backend.strip().lower()
-        # Legacy values ("auto", "dynamic_ess") resolve to classic --
-        # the dynamic_ess backend was removed 2026-10.
-        self.control_backend = backend if backend in ("auto", "classic", "dynamic_ess") else "auto"
-
         # Numeric strategy tunables -- type-safe like the solar_adj block.
         for attr, default in (
             ("economic_price_ceiling", 60),
             ("round_trip_efficiency", 0.90),
+            ("battery_wear_cost_ct_per_kwh", 0.0),
         ):
             raw = config_data.get(attr, default)
             try:
@@ -519,6 +674,23 @@ class Config(Singleton):
         # Clamp the efficiency to a sane band. Below 0.5 no battery is
         # that bad; above 1.0 would mean creating energy.
         self.round_trip_efficiency = max(0.5, min(1.0, self.round_trip_efficiency))
+        _rte_source = config_data.get("round_trip_efficiency_source", "config")
+        self.round_trip_efficiency_source = (
+            _rte_source.strip().lower()
+            if isinstance(_rte_source, str)
+            and _rte_source.strip().lower() in ("config", "measured")
+            else "config")
+        # Wear cost clamp: negative would pay you to cycle (nonsense
+        # here); above 100 ct/kWh no trade would ever clear.
+        self.battery_wear_cost_ct_per_kwh = max(
+            0.0, min(100.0, self.battery_wear_cost_ct_per_kwh))
+
+        # VAT percent: type-safe, clamped to [0, 100]. 0 = off.
+        try:
+            self.vat_percent = float(config_data.get("vat_percent", 0.0))
+        except (TypeError, ValueError):
+            self.vat_percent = 0.0
+        self.vat_percent = max(0.0, min(100.0, self.vat_percent))
 
         # Solar adjustment-factor tunables -- top-level, with type-safe
         # fallback to the in-memory default if the config value is bogus.
@@ -538,9 +710,15 @@ class Config(Singleton):
             # SOC-target hysteresis gap (see template comment). Kept
             # float-typed like the other strategy tunables.
             ("soc_target_resume_gap_percent", 2.0),
+            ("soc_target_tolerance_percent", 1.0),
             # Setpoint-Keeper refresh cadence (seconds), clamped to
             # [5, 120] below.
             ("setpoint_refresh_seconds", 30),
+            # Manual grid feed-in slider ceiling (W) and the SOC
+            # floor (%) where an active feed-in auto-stops. Clamped
+            # below (max >= 0, floor in [0, 100]).
+            ("feedin_max_w", 5000.0),
+            ("feedin_min_soc_percent", 25.0),
         ):
             raw = config_data.get(attr, default)
             try:
@@ -563,10 +741,65 @@ class Config(Singleton):
         self.setpoint_refresh_seconds = max(
             5.0, min(120.0, self.setpoint_refresh_seconds))
 
+        # Manual grid feed-in: ceiling >= 0, SOC floor in [0, 100].
+        try:
+            self.feedin_max_w = float(self.feedin_max_w)
+        except (AttributeError, TypeError, ValueError):
+            self.feedin_max_w = 5000.0
+        self.feedin_max_w = max(0.0, self.feedin_max_w)
+        try:
+            self.feedin_min_soc_percent = float(self.feedin_min_soc_percent)
+        except (AttributeError, TypeError, ValueError):
+            self.feedin_min_soc_percent = 25.0
+        self.feedin_min_soc_percent = max(
+            0.0, min(100.0, self.feedin_min_soc_percent))
+
+        # Grid tariff tunables -- type-safe like the solar_adj block, then
+        # clamped to sane bands. The regulation is a draft, so nothing is
+        # hardcoded: the user edits these when the grid operator moves the
+        # goalposts.
+        for attr, default in (
+            ("grid_demand_peak_limit_w", 10000.0),
+            ("grid_demand_peak_target_w", 5000.0),
+            ("grid_demand_peak_shaving_min_soc_percent", 30.0),
+            ("grid_demand_peak_soft_shaving_min_soc_percent", 50.0),
+            ("grid_work_price_ct", 0.0),
+            ("grid_zone_discount_percent", 20.0),
+        ):
+            raw = config_data.get(attr, default)
+            try:
+                setattr(self, attr, float(raw))
+            except (TypeError, ValueError):
+                setattr(self, attr, default)
+        # Power limits in W: never negative; the hard limit may be 0
+        # (= no limit / feature inert).
+        self.grid_demand_peak_limit_w = max(0.0, self.grid_demand_peak_limit_w)
+        self.grid_demand_peak_target_w = max(0.0, self.grid_demand_peak_target_w)
+        # SOC floor and discount in [0, 100].
+        self.grid_demand_peak_shaving_min_soc_percent = max(
+            0.0, min(100.0, self.grid_demand_peak_shaving_min_soc_percent))
+        self.grid_demand_peak_soft_shaving_min_soc_percent = max(
+            0.0, min(100.0, self.grid_demand_peak_soft_shaving_min_soc_percent))
+        self.grid_zone_discount_percent = max(
+            0.0, min(100.0, self.grid_zone_discount_percent))
+        self.grid_work_price_ct = max(0.0, self.grid_work_price_ct)
+
         self.markets = config_data.get("markets", [])
         self.failback_market = config_data.get("failback_market", "")
+        self.shadow_market = str(
+            config_data.get("shadow_market", "") or "").strip()
 
         self.ess_units = config_data.get("ess_unit", [])
+        # Device family per ESS unit: "vebus" (MultiPlus/Quattro,
+        # hub4 keeper control) or "multi_rs" (Multi RS Solar / RS,
+        # com.victronenergy.acsystem registers). Unknown values
+        # normalize to "vebus". RS control paths are not implemented
+        # yet -- the selection is stored/validated so configs can
+        # declare the hardware ahead of RS support.
+        for _unit in self.ess_units:
+            if isinstance(_unit, dict):
+                _dt = str(_unit.get("device_type", "vebus")).strip().lower()
+                _unit["device_type"] = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         self.pv_panels = config_data.get("pv_panels", [])
         # New: list of forecast providers (OpenMeteo, Solcast, ...).
         # Empty/missing -> SolarForecastManager falls back to OpenMeteo
@@ -667,6 +900,23 @@ class Config(Singleton):
         return [panel for panel in self.pv_panels if panel["enabled"]]
 
     def update_config_with_template(self):
+        # Migration: remove the informational demand-price keys (they
+        # only documented the DRAFT tariff rates and added editor
+        # clutter). They were introduced by an early build of the grid
+        # tariff feature; instances that picked them up in between get
+        # them dropped cleanly.
+        for stale in ("grid_demand_threshold_w",
+                      "grid_demand_price_below_eur_kw_year",
+                      "grid_demand_price_above_eur_kw_year"):
+            if stale in self.config_data:
+                try:
+                    from core.log import CustomLogger
+                    CustomLogger().log.info(
+                        f"Config: removing obsolete grid-tariff key {stale}.")
+                except Exception:
+                    pass
+                del self.config_data[stale]
+
         # Migration: charging_strategy moved from top level into the
         # prices block (it belongs next to charging_price_limit /
         # charging_price_hard_cap, and the editor renders it there).

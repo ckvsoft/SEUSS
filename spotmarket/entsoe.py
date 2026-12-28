@@ -67,10 +67,14 @@ class Entsoe(MarketData):
             self.use_second_day = use_second_day
             self._calculate_dates(use_second_day)
             url = self._make_url()
-            # 15s timeout: ENTSO-E historically takes ~1-3s; anything
-            # longer is a DNS/network stall and we'd rather skip the
-            # cycle than hang the main eval loop indefinitely.
-            response = requests.get(url, timeout=15)
+            # 60s timeout: ENTSO-E historically took ~1-3s, but since
+            # the platform migration the API regularly needs 17-20s+
+            # per response (verified live 2026-12-28: 200 OK after
+            # 17s -- every 15s-timeout load was discarded, shadow/
+            # primary Entsoe feeds stayed empty). 60s still bounds a
+            # real stall (the API itself allows 300s) without hanging
+            # the main eval loop indefinitely.
+            response = requests.get(url, timeout=60)
 
             if response.status_code == 200:
                 return self._load_data_from_xml(response.text)
@@ -216,29 +220,34 @@ class Entsoe(MarketData):
         # pre-Oct-2025 single-series responses). Second pass takes
         # anything else, but only for days the first pass didn't
         # already cover (the seen_periods set handles that).
+        #
+        # position=2 (secondary 15-min auction) has different prices and
+        # is never used: a day without a primary series stays empty, so
+        # the hourly refetch keeps running until the real auction lands.
         all_time_series = list(root.iter('TimeSeries'))
         primary_ts = [
             ts for ts in all_time_series
             if self._classification_position(ts) in (None, "1")
         ]
-        fallback_ts = [
+        secondary_ts = [
             ts for ts in all_time_series
             if self._classification_position(ts) not in (None, "1")
         ]
+        if secondary_ts:
+            positions = sorted({
+                str(self._classification_position(ts))
+                for ts in secondary_ts
+            })
+            self.logger.log.info(
+                "ENTSO-E secondary auction TimeSeries present "
+                f"(classification position {', '.join(positions)}) -- "
+                "ignored. Only the primary day-ahead auction is used; "
+                "days without it stay empty and are refetched.")
+            self.logger.log.info(
+                f"ENTSO-E: {len(primary_ts)} primary / "
+                f"{len(secondary_ts)} secondary TimeSeries in response")
 
         for time_series in primary_ts:
-            for period in time_series.iter('Period'):
-                last_known_price = self._process_period(
-                    period, items, seen_periods, last_known_price
-                )
-
-        for time_series in fallback_ts:
-            pos = self._classification_position(time_series)
-            self.logger.log.info(
-                f"ENTSO-E primary auction missing for some day(s); "
-                f"considering fallback TimeSeries with classification "
-                f"position {pos}"
-            )
             for period in time_series.iter('Period'):
                 last_known_price = self._process_period(
                     period, items, seen_periods, last_known_price

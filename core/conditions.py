@@ -99,6 +99,7 @@ class Conditions:
         self.abort_conditions_by_operation_mode = {
             mode + "_abort": {} for mode in self.available_operation_modes
         }
+        self._consumption_ref_day = None  # log only
 
         # Pre-compute the active blocks once. evaluate_conditions reuses
         # them across all three modes.
@@ -106,8 +107,15 @@ class Conditions:
             self.config.number_of_lowest_prices_for_charging,
             block_minutes=self.config.charging_block_minutes,
         )
+        # Peak-shaving only: no expensive-hour discharge blocks at all.
+        # NOTE: count 0 alone would NOT stop price discharge -- the
+        # surplus rule in _build_discharging_conditions is a standalone
+        # condition and is gated separately there.
+        discharge_count = (
+            0 if getattr(self.config, "peak_shaving_only", False)
+            else self.config.number_of_highest_prices_for_discharging)
         self._discharge_blocks = self.items.get_highest_discharging_blocks(
-            self.config.number_of_highest_prices_for_discharging,
+            discharge_count,
             block_minutes=self.config.discharging_block_minutes,
             exclude_blocks=self._charge_blocks,
             fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
@@ -136,6 +144,10 @@ class Conditions:
             self._resolve_charge_power_w()
         )
         self.economic_info = self._compute_economic_context()
+        # Last simulation-shadow comparison of this cycle (see
+        # _simulation_shadow_compare); None until the charging
+        # evaluation actually ran the economic abort.
+        self._simulation_shadow = None
 
         self._build_charging_conditions()
         self._build_discharging_conditions()
@@ -234,6 +246,22 @@ class Conditions:
         return lambda: block.is_active_now()
 
     def _build_charging_conditions(self):
+        # Reserve refill FIRST (opt-in, grid_demand_reserve_hold):
+        # whenever the SOC sits below the demand reserve boundary
+        # this condition matches before every price/window rule and
+        # evaluate_conditions skips the price aborts for it -- the
+        # user asked to top the reserve back up regardless of time
+        # and price. The demand caps live in the keeper and still
+        # apply while refilling.
+        refill_boundary = self._reserve_boundary_percent(
+            require_hold=True)
+        if refill_boundary is not None:
+            self.conditions_by_operation_mode["charging"].update({
+                f"Reserve refill -- SOC below demand reserve "
+                f"boundary {refill_boundary:g}%":
+                    lambda: self._reserve_refill_active()
+            })
+
         # Always-on rule: price below limit
         self.conditions_by_operation_mode["charging"].update({
             f"charging_price_limit "
@@ -253,6 +281,19 @@ class Conditions:
             )
 
     def _build_discharging_conditions(self):
+        # Peak-shaving only: suppress the WHOLE price-discharge path --
+        # the expensive-hour block conditions AND the standalone
+        # surplus condition below (which grants discharge whenever SOC
+        # exceeds the bridge reserve, block or not). With no condition
+        # matching, the discharge evaluation stays off and the keeper
+        # idles in HOLD, where the grid demand limiter's clamp is the
+        # only remaining discharge trigger.
+        if getattr(self.config, "peak_shaving_only", False):
+            self._discharge_allow_set = None
+            self.conditions_by_operation_mode["discharging"].update({
+                "Price discharge disabled (peak-shaving only)": lambda: False
+            })
+            return
         # Surplus check first -- pre-compute and stash a description.
         future_high = self.items.get_future_high_blocks_until_next_low(
             self._discharge_blocks, self._charge_blocks
@@ -330,7 +371,7 @@ class Conditions:
                 )
             else:
                 self.conditions_by_operation_mode["discharging"][key] = (
-                    self._make_block_active_condition(blk)
+                    self._make_block_discharge_condition(blk, future_high)
                 )
 
     def _compute_smart_discharge_allow_set(self, future_high, current_soc_wh, min_soc_wh):
@@ -538,37 +579,6 @@ class Conditions:
                     self._abort_charging_solar_forecast_sufficient
             })
 
-        # Battery-range abort: skip charging when the current battery
-        # state alone covers consumption until the next equally-cheap-
-        # or-cheaper future charge cluster. Independent of solar -- this
-        # is for runs when there's no usable solar (winter, indoor PV)
-        # but the user still wants to avoid topping up at a less-cheap
-        # cluster when a cheaper one is coming up later in the day.
-        #
-        # Registered AFTER the solar abort: when both flags are on, the
-        # solar check runs first and a True there short-circuits this
-        # one (see evaluate_conditions, which breaks on the first
-        # matching abort).
-        if getattr(self.config, "skip_charge_when_battery_sufficient", False):
-            self.abort_conditions_by_operation_mode["charging_abort"].update({
-                "Abort charge - battery covers consumption "
-                "until next equally-cheap charge cluster (DEPRECATED: "
-                "use skip_charge_when_battery_covers_expensive_phase)":
-                    self._abort_charging_battery_reaches_next_cluster
-            })
-
-        # Deprecated -- redundant with the regular battery_reaches abort.
-        # Kept registered so users with the flag set don't see a silent
-        # change in behaviour, but the underlying method is documented
-        # as deprecated and will be removed in a future release.
-        if getattr(self.config, "skip_charge_when_battery_covers_overnext", False):
-            self.abort_conditions_by_operation_mode["charging_abort"].update({
-                "Abort charge - battery covers consumption "
-                "until OVERNEXT equally-cheap charge cluster (DEPRECATED: "
-                "use skip_charge_when_battery_covers_expensive_phase)":
-                    self._abort_charging_battery_covers_until_overnext_cluster
-            })
-
         # Cheaper-cluster-coming: even while inside a cheap cluster
         # (i.e. SEUSS would normally charge), skip if a strictly
         # cheaper cluster is due later AND a forward simulation of
@@ -689,6 +699,10 @@ class Conditions:
     # in _abort_charging_soc_target_reached().
     _soc_target_latched = False
 
+    # Bridge-check latch: one verdict per charge window.
+    _bridge_latch_key = None
+    _bridge_latch_verdict = True
+
     @classmethod
     def _note_economic_flags_subsumed(cls):
         """Log ONCE per process that the SOC-based skip flags are
@@ -742,12 +756,95 @@ class Conditions:
             return 0.0
         return value if value > 0.0 else 0.0
 
+    # Measured round-trip efficiency: minimum charged energy over
+    # the look-back window before the ratio is trusted.
+    MEASURED_RTE_MIN_CHARGED_WH = 50_000.0
+    MEASURED_RTE_DAYS = 14
+
+    def _measured_round_trip_efficiency(self):
+        """
+        Discharge/charge Wh of the last MEASURED_RTE_DAYS complete
+        days from the statistics, clamped [0.5, 1.0], or None when
+        the window holds too little cycling to trust (fresh install,
+        weekend-only battery, ...). Today is excluded -- its partial
+        totals would bias the ratio. Same value on both sides of the
+        loss accounting (charge cost and delivered supply), exactly
+        like the config scalar it replaces.
+        """
+        stats = getattr(self, "statsmanager", None)
+        if stats is None:
+            return None
+        try:
+            from datetime import date as _date, timedelta as _td
+            today = _date.today()
+            oldest = (today - _td(days=self.MEASURED_RTE_DAYS)).isoformat()
+            today_iso = today.isoformat()
+
+            def _window_total(key):
+                by_day = stats.get_data("powerconsumption", key)
+                if not isinstance(by_day, dict):
+                    return 0.0
+                total = 0.0
+                for day_iso, value in by_day.items():
+                    if not (oldest <= str(day_iso) < today_iso):
+                        continue
+                    try:
+                        total += max(0.0, float(value or 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                return total
+
+            charged = _window_total("battery_charge_wh_by_day")
+            discharged = _window_total("battery_discharge_wh_by_day")
+        except Exception:
+            return None
+        if charged < self.MEASURED_RTE_MIN_CHARGED_WH or discharged <= 0:
+            return None
+        return max(0.5, min(1.0, discharged / charged))
+
     def _normalized_efficiency(self):
         try:
-            efficiency = float(getattr(self.config, "round_trip_efficiency", 0.90))
+            efficiency = float(getattr(
+                getattr(self, "config", None),
+                "round_trip_efficiency", 0.90))
         except (TypeError, ValueError):
             efficiency = 0.90
-        return max(0.5, min(1.0, efficiency))
+        efficiency = max(0.5, min(1.0, efficiency))
+        self._measured_rte = None
+        source = getattr(
+            getattr(self, "config", None),
+            "round_trip_efficiency_source", "config")
+        if isinstance(source, str) and source.strip().lower() == "measured":
+            measured = self._measured_round_trip_efficiency()
+            self._measured_rte = measured
+            if measured is not None:
+                return measured
+        return efficiency
+
+    def _soc_target_tolerance_percent(self):
+        """Trip tolerance below the SOC target (default 1 %)."""
+        try:
+            tolerance = float(getattr(
+                getattr(self, "config", None),
+                "soc_target_tolerance_percent", 1.0))
+        except (TypeError, ValueError):
+            tolerance = 1.0
+        return max(0.0, min(10.0, tolerance))
+
+    def _battery_wear_cost_ct(self):
+        """Configured wear cost in ct/kWh discharged (default 0)."""
+        try:
+            wear = float(getattr(
+                getattr(self, "config", None),
+                "battery_wear_cost_ct_per_kwh", 0.0))
+        except (TypeError, ValueError):
+            wear = 0.0
+        return max(0.0, min(100.0, wear))
+
+    def _battery_wear_cost_internal(self):
+        """Wear cost on the internal potency-14 price scale."""
+        return float(Utils.convert_to_millicents(
+            self._battery_wear_cost_ct()))
 
     @staticmethod
     def _pick_charge_power_w(measured, capability):
@@ -821,6 +918,57 @@ class Conditions:
                 return float(price)
         return 0.0
 
+    def _item_charge_covered(self, it):
+        """
+        True when >= 50% of the item lies inside a charge block
+        (i.e. this quarter is charging time). Single membership
+        truth for the economic-context walk AND the chart
+        projection -- two implementations here would drift.
+        """
+        from datetime import timezone
+        qs = it.get_start_datetime()
+        qe = it.get_end_datetime()
+        if qs is None or qe is None:
+            return False
+        if qs.tzinfo is None:
+            qs = qs.replace(tzinfo=timezone.utc)
+        if qe.tzinfo is None:
+            qe = qe.replace(tzinfo=timezone.utc)
+        duration = (qe - qs).total_seconds() / 60.0
+        if duration <= 0:
+            return False
+        for blk in self._charge_blocks:
+            bs = blk.get_start_datetime()
+            be = blk.get_end_datetime()
+            if bs is None or be is None:
+                continue
+            if bs.tzinfo is None:
+                bs = bs.replace(tzinfo=timezone.utc)
+            if be.tzinfo is None:
+                be = be.replace(tzinfo=timezone.utc)
+            overlap = (min(be, qe) - max(bs, qs)).total_seconds() / 60.0
+            if overlap >= duration * 0.5:
+                return True
+        return False
+
+    @staticmethod
+    def _merit_cut(offers, need_wh, fallback):
+        """
+        Merit-order cut: accumulate the cheapest (price, Wh) offers
+        until the need is covered -- the price of the last offer needed
+        is the cut price. No offers -> fallback.
+        """
+        if not offers:
+            return fallback
+        covered = 0.0
+        cut = fallback
+        for price, wh in sorted(offers, key=lambda o: o[0]):
+            if covered >= need_wh:
+                break
+            covered += wh
+            cut = price
+        return cut
+
     def _compute_economic_context(self):
         """
         Compute the merit-order context for the current evaluation
@@ -838,6 +986,17 @@ class Conditions:
             "charge_energy_wh": 0.0,
             "preload_deficit_wh": 0.0,
             "serving_chain_price": None,
+            "consumption_profile": "none",
+            "profile_days": 0,
+            "pv_credit_wh": 0.0,
+            "battery_wear_cost_ct": self._battery_wear_cost_ct(),
+            "round_trip_efficiency_source": (
+                "measured" if str(getattr(
+                    getattr(self, "config", None),
+                    "round_trip_efficiency_source", "config")
+                ).strip().lower() == "measured" else "config"),
+            "measured_round_trip_efficiency": getattr(
+                self, "_measured_rte", None),
             "basis": "inactive" if self.charging_strategy != "economic" else "unknown",
         }
         if self.charging_strategy != "economic":
@@ -856,40 +1015,16 @@ class Conditions:
                 and it.get_end_datetime() is not None
             ]
 
-            def _charge_covered(it):
-                """True when >=50% of the item lies inside a charge
-                block (i.e. this quarter is charging time)."""
-                qs = it.get_start_datetime()
-                qe = it.get_end_datetime()
-                if qs is None or qe is None:
-                    return False
-                if qs.tzinfo is None:
-                    qs = qs.replace(tzinfo=timezone.utc)
-                if qe.tzinfo is None:
-                    qe = qe.replace(tzinfo=timezone.utc)
-                duration = (qe - qs).total_seconds() / 60.0
-                if duration <= 0:
-                    return False
-                for blk in self._charge_blocks:
-                    bs = blk.get_start_datetime()
-                    be = blk.get_end_datetime()
-                    if bs is None or be is None:
-                        continue
-                    if bs.tzinfo is None:
-                        bs = bs.replace(tzinfo=timezone.utc)
-                    if be.tzinfo is None:
-                        be = be.replace(tzinfo=timezone.utc)
-                    overlap = (min(be, qe) - max(bs, qs)).total_seconds() / 60.0
-                    if overlap >= duration * 0.5:
-                        return True
-                return False
+            _charge_covered = self._item_charge_covered
 
             # Chronological order is essential for the chain/phase walk.
             items.sort(key=lambda it: it.get_start_datetime())
 
             # Expected consumption: historical hourly average from the
-            # StatsManager (uniformly distributed over the phase). Read
-            # BEFORE the stack build -- the stack carries Wh, not hours.
+            # StatsManager as the flat fallback; the median hour-of-day
+            # profile (below) weighs the phase when history exists.
+            # Read BEFORE the stack build -- the stack carries Wh, not
+            # hours.
             hourly_avg_w = 0.0
             stats_ok = False
             avg_list = self.statsmanager.get_data(
@@ -903,6 +1038,42 @@ class Conditions:
             if hourly_avg_w > 0.0:
                 stats_ok = True
 
+            # Forecast profile (median hourly shape of the last
+            # PROFILE_DAYS complete days): the stack weighs each phase
+            # by WHEN its load actually happens instead of spreading
+            # one flat W value over every hour. The flat average stays
+            # the fallback while no usable history exists. The
+            # worst-day reference remains the safety/reserve profile
+            # in the bridge and required-capacity checks.
+            forecast_profile, forecast_days = \
+                self._forecast_consumption_profile()
+            if forecast_profile is not None:
+                stats_ok = True
+
+            def _consumption_wh_between(q_start, q_end):
+                if forecast_profile is not None:
+                    return self._profile_wh_between(
+                        forecast_profile, q_start, q_end)
+                return hourly_avg_w * (
+                    q_end - q_start).total_seconds() / 3600.0
+
+            # PV credit (conservative): forecasted PV inside a
+            # NON-charge phase only reduces that quarter's drain,
+            # floored at 0. Surplus PV never raises the simulated
+            # pack here -- in reality it would charge it, but
+            # crediting that needs headroom/power modelling the
+            # stack deliberately skips. Applied credit is reported
+            # in info["pv_credit_wh"] so device logs show the effect.
+            pv_credit_wh = 0.0
+
+            def _net_wh_between(q_start, q_end):
+                nonlocal pv_credit_wh
+                load_wh = _consumption_wh_between(q_start, q_end)
+                pv_wh = self._pv_forecast_wh_between(q_start, q_end)
+                credit = min(load_wh, max(0.0, pv_wh))
+                pv_credit_wh += credit
+                return load_wh - credit
+
             # Charge quarters are grid-served while charging and carry
             # no displaced-consumption value. The phase therefore spans
             # the NON-charge quarters from the end of the CURRENT charge
@@ -914,11 +1085,13 @@ class Conditions:
             # evening runs on grid.
             #
             # Stack contract: (price, consumption_Wh) -- duration_h is
-            # converted via the hourly average HERE. (Passing raw hours
-            # made the marginal compare hours against Wh-supply and
-            # collapse to 0 on every cycle.)
+            # converted to Wh HERE (profile between the quarter bounds,
+            # flat average as fallback). (Passing raw hours made the
+            # marginal compare hours against Wh-supply and collapse to
+            # 0 on every cycle.)
             stack = []
             phase_hours = 0.0
+            phase_wh = 0.0
             i = 0
             n = len(items)
             # Start at the first non-expired item. Expired quarters
@@ -959,8 +1132,10 @@ class Conditions:
                         i += 1
                         continue
                     duration_h = (q_end - q_start).total_seconds() / 3600.0
-                    stack.append((price, hourly_avg_w * duration_h))
+                    quarter_wh = _net_wh_between(q_start, q_end)
+                    stack.append((price, quarter_wh))
                     phase_hours += duration_h
+                    phase_wh += quarter_wh
                 i += 1
             info["phase_quarters"] = len(stack)
 
@@ -1039,7 +1214,12 @@ class Conditions:
                 "usable_soc_wh": usable_wh,
                 "charge_energy_wh": charge_energy_wh,
                 "supply_wh": supply_wh,
-                "phase_consumption_wh": hourly_avg_w * phase_hours,
+                "phase_consumption_wh": phase_wh,
+                "consumption_profile": (
+                    "hourly-median" if forecast_profile is not None
+                    else "flat-average"),
+                "profile_days": forecast_days,
+                "pv_credit_wh": pv_credit_wh,
                 "charge_power_w": self.charge_power_w,
                 "charge_power_source": self.charge_power_source,
             })
@@ -1089,7 +1269,7 @@ class Conditions:
             # far_stack`, deficit check), so the gate is removed.
             if stats_ok and (marginal is None or marginal <= 0.0):
                 serving_prices = []
-                serving_offers = []  # (raw price, delivered Wh) je Viertel
+                serving_offers = []  # (raw price, delivered Wh) per quarter
                 j = i
                 while j < n and _charge_covered(items[j]):
                     qe = items[j].get_end_datetime()
@@ -1112,14 +1292,14 @@ class Conditions:
                             pass
                     j += 1
                 if not serving_prices and chain_skip_start is not None:
-                    # Zirkel-Fix (2026-10-04): Der Phasen-Walk hat die
-                    # laufende/geplante Kette UEBERSPRUNGEN (i steht
-                    # dahinter) -- ihre Rest-Viertel SIND die Bezugs-
-                    # kette. Ohne sie blieb serving leer, der Grenzpreis
-                    # 0 und der Veto strich genau die Kette, auf die
-                    # sich die Rechnung berief (alles oliv bei 35 % SOC,
-                    # Billigfenster ungenutzt; nach Neustart korrekt,
-                    # weil dann der Anker passte).
+                    # Chain-fallback (2026-10-04): the phase walk
+                    # SKIPPED the running/planned chain (i sits behind
+                    # it) -- its remaining quarters ARE the serving
+                    # chain. Without them serving stayed empty, the
+                    # marginal collapsed to 0 and the veto killed
+                    # exactly the chain the math relied on ("all
+                    # olive" at 35% SOC; correct again after a
+                    # restart because the anchor then fit).
                     j = chain_skip_start
                     while j < n and _charge_covered(items[j]):
                         qe = items[j].get_end_datetime()
@@ -1161,78 +1341,99 @@ class Conditions:
                         except (TypeError, ValueError):
                             k += 1
                             continue
-                        duration_h = (qe - qs).total_seconds() / 3600.0
-                        far_stack.append((price, hourly_avg_w * duration_h))
+                        far_stack.append(
+                            (price, _net_wh_between(qs, qe)))
                     k += 1
+                deficit_wh = 0.0
                 if serving_prices and far_stack:
                     # Pack state when the serving chain starts: the
-                    # current phase drains the battery (uniform hourly
-                    # average, same simplification as the stack above).
-                    soc_at_chain = max(
-                        0.0, usable_wh - hourly_avg_w * phase_hours)
+                    # current phase drains the battery by exactly the
+                    # stack Wh already weighed per quarter above
+                    # (profile shape or flat average).
+                    soc_at_chain = max(0.0, usable_wh - phase_wh)
                     deficit_wh = (
                         sum(wh for _, wh in far_stack) - soc_at_chain)
                     if deficit_wh > 0.0:
                         serving_avg = (
                             sum(serving_prices) / len(serving_prices))
-                        # Merit-Order-Schnitt: Nur die billigsten
-                        # Bezugs-Viertel, die das Fern-Defizit abdecken,
-                        # lohnen den Kauf -- teurere Ketten-Viertel werden
-                        # getrimmt (Defer innerhalb der Kette). Der
-                        # Grenzpreis ist input-seitig (durch RTE geteilt),
-                        # damit der Veto den rohen Viertelpreis direkt
-                        # gegen den Schnitt pruefen kann.
-                        serving_offers.sort(key=lambda o: o[0])
-                        covered_offer_wh = 0.0
-                        cut_price = serving_avg
-                        for offer_price, offer_wh in serving_offers:
-                            if covered_offer_wh >= deficit_wh:
-                                break
-                            covered_offer_wh += offer_wh
-                            cut_price = offer_price
+                        cut_price = self._merit_cut(
+                            serving_offers, deficit_wh, serving_avg)
+                        # Marginal on the input side (RTE-divided) so the
+                        # veto can compare the raw quarter price directly.
                         eff_marginal = (
-                            cut_price / self.round_trip_efficiency)
+                            cut_price / self.round_trip_efficiency
+                            + self._battery_wear_cost_internal())
                         if eff_marginal > (marginal or 0.0):
                             marginal = eff_marginal
                             info["basis"] = "preload"
                             info["preload_deficit_wh"] = deficit_wh
                             info["serving_chain_price"] = serving_avg
-                    else:
-                        # Deficit covered, but the pack sits below the
-                        # scheduler SoC target (85%): a window CHEAPER
-                        # than the future refill windows is still the
-                        # better deal -- fill toward the target as a
-                        # buffer for bad days. Capped by the target
-                        # itself: at/above it, nothing is bought.
-                        target_soc = (self.essunit.get_scheduler_soc()
-                                      if self.essunit else None)
-                        current_soc = (self.essunit.get_soc()
-                                       if self.essunit else None)
-                        if (target_soc and current_soc is not None
-                                and current_soc < target_soc):
-                            serving_avg = (
-                                sum(serving_prices) / len(serving_prices))
-                            # RTE-Konsistenz: der Abort vergleicht die
-                            # Viertelpreise durch die RTE -- der
-                            # Referenz-Grenzpreis muss dieselbe Teilung
-                            # tragen (wie im Deficit-Zweig). Zuvor galt
-                            # der rohe Serving-Durchschnitt => ~11%
-                            # Phantom-Huerte: die billigste Nachtstunde
-                            # wurde vetoiert, obwohl sie billiger war
-                            # als ihre eigene Alternative (32.17 vs
-                            # 32.56, Nacht 04./05.10.).
+                if deficit_wh <= 0.0:
+                    # Pack sits below the scheduler target: buy now
+                    # only if no CHEAPER future charging quarter can
+                    # fill the target gap. Merit-correct (2026-10-05):
+                    # the reference is a cut over ALL future charging
+                    # quarters (later ones of the running chain + all
+                    # following chains), not just the nearest chain --
+                    # a window used to pass its own test (02:00 @ 35.5
+                    # vs itself) and the night blocks never vetoed
+                    # against a 25-31 ct midday chain.
+                    target_soc = (self.essunit.get_scheduler_soc()
+                                  if self.essunit else None)
+                    current_soc = (self.essunit.get_soc()
+                                   if self.essunit else None)
+                    if (target_soc and current_soc is not None
+                            and current_soc < target_soc
+                            and full_wh > 0):
+                        gap_wh = max(
+                            0.0,
+                            (float(target_soc) - float(current_soc))
+                            / 100.0 * full_wh)
+                        offers = []
+                        for it in items:
+                            if not _charge_covered(it):
+                                continue
+                            qs = it.get_start_datetime()
+                            qe = it.get_end_datetime()
+                            if qs is None or qe is None:
+                                continue
+                            if qs.tzinfo is None:
+                                qs = qs.replace(tzinfo=timezone.utc)
+                            if qe.tzinfo is None:
+                                qe = qe.replace(tzinfo=timezone.utc)
+                            if qs <= now_utc:
+                                continue  # running quarter: not an alternative
+                            try:
+                                price = float(it.get_price(convert=False))
+                            except (TypeError, ValueError):
+                                continue
+                            offers.append((
+                                price,
+                                self.charge_power_w
+                                * (qe - qs).total_seconds() / 3600.0
+                                * self.round_trip_efficiency))
+                        cut_price = self._merit_cut(offers, gap_wh, None)
+                        if cut_price is not None:
                             eff_marginal = (
-                                serving_avg / self.round_trip_efficiency)
+                                cut_price / self.round_trip_efficiency
+                                + self._battery_wear_cost_internal())
                             if eff_marginal > (marginal or 0.0):
                                 marginal = eff_marginal
                                 info["basis"] = "preload"
-                                info["serving_chain_price"] = serving_avg
+                                info["serving_chain_price"] = cut_price
 
+            # Far-stack PV credits accumulate in the preload block
+            # above, after the info.update copy -- refresh the total.
+            info["pv_credit_wh"] = pv_credit_wh
             info["marginal_price"] = marginal
             if marginal is not None and marginal > 0:
                 # Highest quarter price still worth charging:
-                # cur / eff <= marginal  <=>  cur <= marginal * eff
-                info["threshold_quarter_price"] = marginal * self.round_trip_efficiency
+                # cur / eff + wear <= marginal
+                #   <=>  cur <= (marginal - wear) * eff
+                info["threshold_quarter_price"] = max(
+                    0.0,
+                    marginal - self._battery_wear_cost_internal()
+                ) * self.round_trip_efficiency
             return info
         except Exception as e:
             self.logger.log.warning(
@@ -1247,20 +1448,31 @@ class Conditions:
         True when charging the current quarter is not worth it: the
         quarter price divided by the round-trip efficiency exceeds the
         marginal displaced price of the upcoming expensive phase.
+
+        Precondition: no veto while the pack cannot cover the demand
+        until the cheaper refill (bridge check).
         """
+        if not self._charge_window_bridge_feasible():
+            self.logger.log.debug(
+                "Economic veto skipped: the pack cannot bridge the "
+                "foreseeable consumption until the next charge window "
+                "(bridge check)."
+            )
+            return False
         marginal = self.economic_info.get("marginal_price")
         cur = self.items.get_current_price(convert=False)
         if cur is None or marginal is None:
             return False
         try:
-            effective = float(cur) / self.round_trip_efficiency
+            effective = (float(cur) / self.round_trip_efficiency
+                         + self._battery_wear_cost_internal())
         except (TypeError, ZeroDivisionError, ValueError):
             return False
         should_abort = effective > marginal
         if should_abort:
             self.logger.log.info(
                 f"Economic abort: quarter {self._cent_str(cur)} ct "
-                f"(eff. {self._cent_str(effective)} ct after RTE) "
+                f"(eff. {self._cent_str(effective)} ct after RTE+wear) "
                 f"> marginal {self._cent_str(marginal)} ct "
                 f"(basis: {self.economic_info.get('basis')}, "
                 f"supply {self.economic_info.get('supply_wh', 0):.0f} Wh vs "
@@ -1318,8 +1530,377 @@ class Conditions:
         info["round_trip_efficiency"] = self.round_trip_efficiency
         info["charge_power_w"] = round(self.charge_power_w, 1)
         info["charge_power_source"] = self.charge_power_source
+        shadow = getattr(self, "_simulation_shadow", None)
+        if shadow is not None:
+            info["simulation_shadow"] = shadow
         return info
 
+    def get_economic_projection(self):
+        """
+        Cached wrapper: one Conditions instance serves exactly one
+        evaluation cycle, and the chart state publish asks for the
+        projection right after the charging evaluation (which may
+        already have computed it for the simulation shadow). The
+        chronological simulation runs at most once per instance.
+        """
+        if "_economic_projection_cache" in self.__dict__:
+            return self.__dict__["_economic_projection_cache"]
+        result = self._compute_economic_projection()
+        self.__dict__["_economic_projection_cache"] = result
+        return result
+
+    def _compute_economic_projection(self):
+        """
+        Per-quarter buy/skip verdicts for the FUTURE charge windows,
+        for the web chart/API (green/olive). NOT the live marginal:
+        that one is only valid for the CURRENT quarter -- marginal 0
+        means "the pack covers the horizon NOW", and painted
+        day-wide it vetoes EVERY charge hour ("all olive",
+        2026-10-05: 90% pack, 25 ct midday chain) even though the
+        cheapest windows DO charge once the pack drains through the
+        expensive phases.
+
+        Chronological simulation with the same math as the live
+        branches: the pack starts at the current SOC, drains by the
+        reference consumption profile (flat average fallback) net of
+        forecasted PV through non-charge (and vetoed charge)
+        quarters and refills by charge power * RTE per bought
+        quarter. Each chain first faces the BRIDGE CHECK (mirror of
+        the live precondition): a chain the pack cannot bridge until
+        the next window charges outright. Otherwise each charge
+        quarter faces the live tests in order:
+        SOC-target latch (trip/resume), survival deficit vs the
+        phase after the chain (merit cut over the chain's own
+        remaining quarters), else the merit cut over the cheaper
+        FUTURE quarters for the gap to the scheduler target (the
+        running quarter is not its own alternative; the RTE cancels
+        on both comparison sides). The outlier ceiling always
+        applies.
+
+        Returns {local_date_iso: {"hour:quarter": buy_bool}} for
+        the charge-covered quarters from now to the data horizon,
+        or None when the projection cannot run (non-economic
+        strategy, no consumption history, no ESS reads): the web
+        layer then falls back to the live marginal veto.
+        """
+        if self.charging_strategy != "economic":
+            return None
+        try:
+            from datetime import datetime, timezone
+            from core.timeutilities import TimeUtilities
+
+            now_utc = datetime.now(timezone.utc)
+            items = [
+                it for it in self.items.get_current_list()
+                if it.get_start_datetime() is not None
+                and it.get_end_datetime() is not None
+            ]
+            items.sort(key=lambda it: it.get_start_datetime())
+            n = len(items)
+
+            hourly_avg_w = self._watt_average(self.statsmanager.get_data(
+                "powerconsumption", "hourly_watt_average"))
+            if hourly_avg_w <= 0.0 or self.essunit is None:
+                return None
+            profile, _ref_day = self._reference_consumption_profile()
+
+            def _wh_between(start_dt, end_dt):
+                # Net drain: forecasted PV inside the window offsets
+                # load, floored at 0 (same conservative credit as the
+                # live stack -- surplus PV never raises the simulated
+                # pack). Bought charge quarters refill separately
+                # below, so PV there is not double-counted.
+                if profile is not None:
+                    load_wh = self._profile_wh_between(
+                        profile, start_dt, end_dt)
+                else:
+                    load_wh = hourly_avg_w * (
+                        end_dt - start_dt).total_seconds() / 3600.0
+                pv_wh = self._pv_forecast_wh_between(start_dt, end_dt)
+                return max(0.0, load_wh - max(0.0, pv_wh))
+            current_soc_wh = float(
+                self.essunit.get_battery_current_wh() or 0)
+            min_wh = float(self.essunit.get_battery_min_wh() or 0)
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+            if full_wh <= 0.0 or current_soc_wh <= 0.0:
+                return None
+            target_soc = self.essunit.get_scheduler_soc()
+            if target_soc is None:
+                return None
+            target_soc = float(target_soc)
+
+            rte = float(self.round_trip_efficiency or 0.0)
+            power_w = float(self.charge_power_w or 0.0)
+            if rte <= 0.0 or power_w <= 0.0:
+                return None
+
+            try:
+                gap_pct = max(0.0, float(getattr(
+                    self.config, "soc_target_resume_gap_percent", 2.0)))
+            except (TypeError, ValueError):
+                gap_pct = 2.0
+            target_abs = target_soc / 100.0 * full_wh
+            trip_abs = (target_soc - self._soc_target_tolerance_percent()) \
+                / 100.0 * full_wh
+            resume_abs = trip_abs - gap_pct / 100.0 * full_wh
+            try:
+                ceiling = Utils.convert_to_millicents(float(
+                    getattr(self.config, "economic_price_ceiling", 60)))
+            except (TypeError, ValueError):
+                ceiling = Utils.convert_to_millicents(60)
+
+            def _qdt(it):
+                qs = it.get_start_datetime()
+                qe = it.get_end_datetime()
+                if qs.tzinfo is None:
+                    qs = qs.replace(tzinfo=timezone.utc)
+                if qe.tzinfo is None:
+                    qe = qe.replace(tzinfo=timezone.utc)
+                return qs, qe
+
+            def _price(it):
+                try:
+                    return float(it.get_price(convert=False))
+                except (TypeError, ValueError):
+                    return None
+
+            def _offer(idx):
+                pp = _price(items[idx])
+                if pp is None:
+                    return None
+                s2, e2 = _qdt(items[idx])
+                return (pp, power_w
+                        * (e2 - s2).total_seconds() / 3600.0
+                        * rte)
+
+            # Same anchor as the economic walk: the first
+            # non-expired quarter.
+            start = 0
+            while start < n:
+                if _qdt(items[start])[1] > now_utc:
+                    break
+                start += 1
+            if start >= n:
+                return None
+
+            # Chains of contiguous charge quarters, each with the
+            # far-phase consumption until the next chain (or the
+            # data end) -- same chain/phase model as the walk. own_wh is
+            # the chain's OWN consumption (its quarters), needed by the
+            # bridge check below ("without charging, what does the pack
+            # have to serve?").
+            chains = []
+            i = start
+            while i < n:
+                if not self._item_charge_covered(items[i]):
+                    i += 1
+                    continue
+                j = i
+                while j < n and self._item_charge_covered(items[j]):
+                    j += 1
+                far_wh = 0.0
+                k = j
+                while k < n and not self._item_charge_covered(items[k]):
+                    s2, e2 = _qdt(items[k])
+                    far_wh += _wh_between(s2, e2)
+                    k += 1
+                own_wh = 0.0
+                for k in range(i, j):
+                    s2, e2 = _qdt(items[k])
+                    own_wh += _wh_between(s2, e2)
+                chains.append((i, j, far_wh, own_wh))
+                i = j
+
+            def _chain_of(idx):
+                for a, b, fw, ow in chains:
+                    if a <= idx < b:
+                        return a, b, fw, ow
+                return None
+
+            bridge_verdict = {}  # chain start -> live bridge verdict
+            pack = current_soc_wh
+            latched = bool(type(self)._soc_target_latched)
+            projection = {}
+            for i in range(start, n):
+                it = items[i]
+                qs, qe = _qdt(it)
+                dur_h = (qe - qs).total_seconds() / 3600.0
+                if dur_h <= 0.0:
+                    continue
+                if not self._item_charge_covered(it):
+                    pack = max(min_wh, pack - _wh_between(qs, qe))
+                    continue
+                price = _price(it)
+                if price is None:
+                    continue
+                local = TimeUtilities.convert_utc_to_local(qs, False)
+                if local is None:
+                    continue
+                day_map = projection.setdefault(
+                    local.date().isoformat(), {})
+                key = "%d:%d" % (local.hour, local.minute // 15)
+
+                buy = False
+                if latched and pack <= resume_abs:
+                    latched = False
+                if pack >= trip_abs:
+                    latched = True
+                bridge_ok = True
+                if not latched:
+                    cut = None
+                    chain = _chain_of(i)
+                    if chain is not None:
+                        a, b, far_wh, own_wh = chain
+                        bridge_ok = bridge_verdict.get(a)
+                        if bridge_ok is None:
+                            # Without charging, THIS chain's own
+                            # quarters plus the far phase have to come
+                            # out of the pack. Same reserve as the live
+                            # check (10 % of the pack).
+                            bridge_ok = max(0.0, pack - min_wh) >= (
+                                own_wh + far_wh + 0.10 * pack)
+                            bridge_verdict[a] = bridge_ok
+                        if bridge_ok:
+                            deficit_wh = far_wh - max(0.0, pack - min_wh)
+                            if deficit_wh > 0.0:
+                                # Survival: this chain must refill for
+                                # the phase after it -- merit cut over
+                                # its own remaining quarters (the
+                                # running quarter included, like the
+                                # live serving offers).
+                                offers = []
+                                for k in range(i, b):
+                                    offer = _offer(k)
+                                    if offer is not None:
+                                        offers.append(offer)
+                                cut = self._merit_cut(
+                                    offers, deficit_wh, None)
+                            else:
+                                # Buffer: cheaper future quarters fill
+                                # the gap to the scheduler target.
+                                gap_wh = max(0.0, target_abs - pack)
+                                if gap_wh > 0.0:
+                                    offers = []
+                                    for k in range(i + 1, n):
+                                        if not self._item_charge_covered(
+                                                items[k]):
+                                            continue
+                                        offer = _offer(k)
+                                        if offer is not None:
+                                            offers.append(offer)
+                                    cut = self._merit_cut(
+                                        offers, gap_wh, None)
+                    if bridge_ok:
+                        if (cut is not None and price <= cut
+                                and price <= ceiling):
+                            buy = True
+                    elif price <= ceiling:
+                        # Bridge check failed: the pack cannot hold out
+                        # until the next window, so the chain charges
+                        # regardless of the (now meaningless) price
+                        # comparison. The outlier ceiling still applies.
+                        buy = True
+                    if buy:
+                        pack = min(full_wh, pack + power_w * dur_h * rte)
+                if not buy:
+                    # Vetoed charge window: with the discharge
+                    # fall-through active (discharge_fallthrough_
+                    # on_charge_veto, surplus rules decide), an
+                    # allowed discharge -> FREE self-consumption:
+                    # the battery serves the loads, the pack drains.
+                    pack = max(min_wh, pack - _wh_between(qs, qe))
+                day_map[key] = buy
+            return projection if projection else None
+        except Exception:
+            return None
+
+    def _simulation_shadow_compare(self, live_economic_abort):
+        """
+        Simulation shadow (observation only, never controls): compare
+        the live marginal verdict for the CURRENT quarter against the
+        chronological projection's buy/skip verdict for the same
+        quarter. buy=True in the projection corresponds to
+        live_economic_abort=False. Comparable only inside a
+        charge-covered quarter (the projection carries verdicts only
+        there). The full comparison rides along in
+        economic_info["simulation_shadow"]; disagreements are logged
+        at INFO so a week of shadow mode can be grepped from the
+        device log. Any failure leaves control untouched.
+        """
+        shadow = {
+            "comparable": False,
+            "live_buy": None,
+            "sim_buy": None,
+            "agree": None,
+            "quarter": None,
+        }
+        try:
+            if getattr(self, "charging_strategy", None) != "economic":
+                self._simulation_shadow = shadow
+                return shadow
+            projection = self.get_economic_projection()
+            if not projection:
+                self._simulation_shadow = shadow
+                return shadow
+            from datetime import datetime, timezone
+            now_utc = datetime.now(timezone.utc)
+            current = None
+            for it in self.items.get_current_list():
+                qs = it.get_start_datetime()
+                qe = it.get_end_datetime()
+                if qs is None or qe is None:
+                    continue
+                if qs.tzinfo is None:
+                    qs = qs.replace(tzinfo=timezone.utc)
+                if qe.tzinfo is None:
+                    qe = qe.replace(tzinfo=timezone.utc)
+                if qs <= now_utc < qe:
+                    current = it
+                    break
+            if current is None or not self._item_charge_covered(current):
+                self._simulation_shadow = shadow
+                return shadow
+            from core.timeutilities import TimeUtilities
+            local = TimeUtilities.convert_utc_to_local(
+                current.get_start_datetime(), False)
+            if local is None:
+                self._simulation_shadow = shadow
+                return shadow
+            day_iso = local.date().isoformat()
+            key = "%d:%d" % (local.hour, local.minute // 15)
+            sim_buy = projection.get(day_iso, {}).get(key)
+            if sim_buy is None:
+                self._simulation_shadow = shadow
+                return shadow
+            live_buy = not bool(live_economic_abort)
+            shadow.update({
+                "comparable": True,
+                "live_buy": live_buy,
+                "sim_buy": bool(sim_buy),
+                "agree": live_buy == bool(sim_buy),
+                "quarter": f"{day_iso} {key}",
+            })
+            self._simulation_shadow = shadow
+            if shadow["agree"]:
+                self.logger.log.debug(
+                    f"Simulation shadow: agree on quarter "
+                    f"{shadow['quarter']} (buy={live_buy})."
+                )
+            else:
+                self.logger.log.info(
+                    f"Simulation shadow DISAGREE on quarter "
+                    f"{shadow['quarter']}: live economic buy="
+                    f"{live_buy} vs simulation buy={bool(sim_buy)} "
+                    f"(control unchanged, shadow observation only)."
+                )
+            return shadow
+        except Exception as e:
+            self.logger.log.debug(
+                f"Simulation shadow comparison failed: {e}. "
+                "Control unchanged."
+            )
+            self._simulation_shadow = shadow
+            return shadow
 
     def _window_avg_price_milli(self, win_start, win_end):
         """
@@ -1365,7 +1946,8 @@ class Conditions:
                 marginal = self.economic_info.get("marginal_price")
                 if marginal is None:
                     return False
-                return (window_price_milli / self.round_trip_efficiency) > marginal
+                return (window_price_milli / self.round_trip_efficiency
+                        + self._battery_wear_cost_internal()) > marginal
             cap = Utils.convert_to_millicents(
                 float(self.config.charging_price_hard_cap)
             )
@@ -1391,12 +1973,13 @@ class Conditions:
         Falls back to "don't abort" on any read failure, so a transient
         D-Bus glitch can't lock charging out entirely.
 
-        Includes a 1% tolerance so the abort doesn't oscillate around
-        the threshold due to SOC measurement noise.
+        Includes a configurable tolerance (soc_target_tolerance_percent,
+        default 1%) so the abort doesn't oscillate around the threshold
+        due to SOC measurement noise.
 
         Resume hysteresis (soc_target_resume_gap_percent, default 2%):
         the abort LATCHES once tripped and only releases when the SOC
-        falls below target - 1% - gap. Without it the band at the trip
+        falls below target - tolerance - gap. Without it the band at the trip
         boundary has zero width -- observed live as 5-minute
         grid-charge bursts with two SD Day-writes each (2026-10-05).
         """
@@ -1419,7 +2002,8 @@ class Conditions:
             # Latch lives on the class: Conditions objects are rebuilt
             # per evaluation cycle, instance state would be lost.
             cls = type(self)
-            trip_at = float(scheduler_soc) - 1.0
+            trip_at = float(scheduler_soc) \
+                - self._soc_target_tolerance_percent()
             resume_below = trip_at - gap
             soc = float(current_soc)
 
@@ -1635,143 +2219,6 @@ class Conditions:
     # Battery-range abort
     # ------------------------------------------------------------------
 
-    def _abort_charging_battery_reaches_next_cluster(self):
-        """
-        DEPRECATED -- replaced by
-        `_abort_charging_battery_covers_expensive_phase` which uses a
-        broader, more correct horizon (until the next charge cluster
-        of any price). This older check only looks for the next
-        equally-cheap-or-cheaper block, which can leave the system
-        short if a cheaper cluster comes too late.
-
-        Kept for now so existing setups with
-        `skip_charge_when_battery_sufficient = true` continue to work.
-        Migrate to `skip_charge_when_battery_covers_expensive_phase`
-        when convenient.
-
-        ----- original docstring follows -----
-
-        True if the user has enabled `skip_charge_when_battery_sufficient`
-        AND we can confidently skip the current charge attempt because
-        the battery will hold us until a future, at-least-equally-cheap
-        charge cluster.
-
-        Decision tree:
-          1. If current_price <= charging_price_limit:
-             -- the always-on safety floor wins, NEVER skip. The
-                user explicitly asked "always charge below this price".
-          2. Find the next future, non-expired, non-active charge block
-             whose avg price is <= the currently active block's avg.
-             -- if NONE: the current cluster IS the cheapest left;
-                skipping it means we'd later charge at a higher price.
-                Don't skip.
-          3. Compute hours_until_target = start of that block - now.
-          4. Required Wh = avg_hourly_consumption * hours * 1.10
-             (10% safety buffer, mirrors discharge calc).
-          5. Usable SOC = current_soc_wh - min_soc_wh.
-          6. Skip iff usable_soc >= required.
-
-        Like the solar abort, returns False on any error or missing
-        data -- charging stays allowed when in doubt.
-        """
-        try:
-            # Step 1: charging_price_limit is a hard "always charge" rule.
-            # Never let this abort override that.
-            cur = self.items.get_current_price(convert=False)
-            if cur is not None:
-                try:
-                    if int(cur) <= self.charging_price_limit:
-                        self.logger.log.debug(
-                            "Battery-range abort: current price "
-                            f"({Utils.millicent_to_cent(cur)} c) at or "
-                            "below charging_price_limit -- not skipping."
-                        )
-                        return False
-                except (TypeError, ValueError):
-                    pass  # fall through and let the rest decide
-
-            # Step 2: find the cheaper-or-equal future block.
-            target_block = self._find_next_cheaper_or_equal_charge_block()
-            if target_block is None:
-                self.logger.log.debug(
-                    "Battery-range abort: no future charge block at "
-                    "current price level or cheaper -- not skipping."
-                )
-                return False
-
-            # Step 3: hours until that block starts.
-            from datetime import datetime, timezone
-            now_utc = datetime.now(timezone.utc)
-            block_start = target_block.get_start_datetime()
-            if block_start is None:
-                return False
-            if block_start.tzinfo is None:
-                block_start = block_start.replace(tzinfo=timezone.utc)
-            hours_until = max(
-                (block_start - now_utc).total_seconds() / 3600.0, 0.0
-            )
-
-            # Step 4: required reserve.
-            avg_list = self.statsmanager.get_data(
-                "powerconsumption", "daily_watt_average"
-            )
-            avg_hourly_wh = (
-                round(avg_list[0], 2)
-                if isinstance(avg_list, (list, tuple)) and avg_list
-                else 0.0
-            )
-            if avg_hourly_wh <= 0:
-                # No history -> can't decide safely.
-                self.logger.log.debug(
-                    "Battery-range abort: no consumption history yet, "
-                    "not skipping."
-                )
-                return False
-
-            required_wh = avg_hourly_wh * hours_until * 1.10
-
-            # Step 5: usable SOC headroom.
-            current_soc_wh = (
-                self.essunit.get_battery_current_wh()
-                if self.essunit else 0
-            ) or 0
-            min_soc_wh = (
-                self.essunit.get_battery_min_wh()
-                if self.essunit else 0
-            ) or 0
-            usable_soc_wh = max(0.0, current_soc_wh - min_soc_wh)
-
-            # Step 6: decision.
-            should_skip = usable_soc_wh >= required_wh
-
-            self.logger.log.debug(
-                f"Battery-range abort: target_block "
-                f"{target_block.describe(localtime=True)} "
-                f"(starts in {hours_until:.1f}h), "
-                f"required={required_wh:.0f}Wh, "
-                f"usable_soc={usable_soc_wh:.0f}Wh, "
-                f"skip={should_skip}"
-            )
-            if should_skip:
-                # Same numbers at INFO so the user sees WHY the skip
-                # fired without flipping log level to DEBUG.
-                self.logger.log.info(
-                    f"Battery-range abort details: target_block "
-                    f"{target_block.describe(localtime=True)} "
-                    f"(starts in {hours_until:.1f}h), "
-                    f"required={required_wh:.0f}Wh, "
-                    f"usable_soc={usable_soc_wh:.0f}Wh."
-                )
-                self._record_abort_fired("battery_range")
-            return should_skip
-
-        except Exception as e:
-            self.logger.log.error(
-                f"Battery-range abort check failed: {e}. "
-                "Keeping charging allowed."
-            )
-            return False
-
     def _abort_charging_battery_covers_expensive_phase(self):
         """
         Skip the current charge attempt if the battery's currently-usable
@@ -1784,8 +2231,6 @@ class Conditions:
             (regardless of price -- it's the next moment SEUSS would
             actively charge, which ends the phase by definition).
 
-        This is broader than `_abort_charging_battery_reaches_next_cluster`
-        which only looked for the next equally-cheap-or-cheaper block.
         Here we look at the actual horizon: we don't care if the next
         charge cluster is cheaper; we just care that there IS one
         coming, because that's when we'd be re-charging anyway.
@@ -2172,147 +2617,6 @@ class Conditions:
             pass
 
         return (True, "; ".join(trace_parts))
-
-    def _abort_charging_battery_covers_until_overnext_cluster(self):
-        """
-        DEPRECATED -- kept temporarily for backward compatibility.
-
-        This abort is logically redundant with
-        `_abort_charging_battery_reaches_next_cluster` (if the SOC
-        doesn't reach the next cheap cluster, it can't reach the
-        OVERNEXT one either). It will be removed in a future revision.
-        Use `skip_charge_when_battery_covers_expensive_phase` instead,
-        which addresses the actual look-ahead intent: "battery covers
-        the entire expensive phase until SEUSS next charges".
-        """
-        try:
-            # 1) Need a pre-computed list of charge clusters.
-            if not self._charge_blocks:
-                return False
-
-            # 2) Find the next cheaper-or-equal cluster (same logic as
-            #    the existing battery-range abort).
-            next_cluster = self._find_next_cheaper_or_equal_charge_block()
-            if next_cluster is None:
-                return False
-
-            # 3) Find the OVERNEXT cheaper-or-equal cluster -- the
-            #    first one whose start is after `next_cluster`'s end.
-            from datetime import datetime, timezone, timedelta
-            now_utc = datetime.now(timezone.utc)
-
-            next_end = next_cluster.get_end_datetime() if hasattr(
-                next_cluster, "get_end_datetime") else None
-            if next_end is None:
-                return False
-            if next_end.tzinfo is None:
-                next_end = next_end.replace(tzinfo=timezone.utc)
-
-            # Reference price = active block's avg if we'd be charging
-            # right now, else current quarter's price. Same definition
-            # as in _find_next_cheaper_or_equal_charge_block.
-            active_block = next(
-                (blk for blk in self._charge_blocks if blk.is_active_now()),
-                None,
-            )
-            if active_block is not None:
-                reference_price = active_block.get_avg_price(convert=False)
-            else:
-                cur = self.items.get_current_price(convert=False)
-                if cur is None:
-                    return False
-                try:
-                    reference_price = int(cur)
-                except (TypeError, ValueError):
-                    return False
-
-            overnext = None
-            for blk in sorted(
-                self._charge_blocks,
-                key=lambda b: b.get_start_datetime() or now_utc,
-            ):
-                if blk is active_block or blk is next_cluster:
-                    continue
-                if blk.is_expired():
-                    continue
-                blk_start = blk.get_start_datetime()
-                if blk_start is None:
-                    continue
-                if blk_start.tzinfo is None:
-                    blk_start = blk_start.replace(tzinfo=timezone.utc)
-                if blk_start < next_end:
-                    continue
-                try:
-                    if blk.get_avg_price(convert=False) <= reference_price:
-                        overnext = blk
-                        break
-                except (TypeError, ValueError):
-                    continue
-
-            if overnext is None:
-                # No defined end of expensive phase -- can't make a
-                # confident skip decision.
-                return False
-
-            overnext_start = overnext.get_start_datetime()
-            if overnext_start is None:
-                return False
-            if overnext_start.tzinfo is None:
-                overnext_start = overnext_start.replace(tzinfo=timezone.utc)
-
-            # 4) Total hours we need to cover from now until the
-            #    overnext cluster STARTS (after that we'd charge again).
-            total_hours = max(
-                0.0, (overnext_start - now_utc).total_seconds() / 3600
-            )
-            if total_hours <= 0:
-                return False
-
-            # 5) Required energy = avg consumption * hours * 1.10 buffer.
-            avg_list = self.statsmanager.get_data(
-                "powerconsumption", "hourly_watt_average"
-            )
-            avg_consumption_per_hour = (
-                round(avg_list[0], 2) if avg_list else 0
-            )
-            required_wh = total_hours * avg_consumption_per_hour * 1.10
-
-            # 6) Current usable SOC = full_wh * (current_soc - min_soc).
-            current_soc = self.essunit.get_soc() or 0
-            min_soc = self.essunit.get_battery_minimum_soc_limit() or 0
-            full_wh = self.essunit.get_battery_full_wh() or 0
-            current_soc_wh = (current_soc / 100.0) * full_wh
-            min_soc_wh = (min_soc / 100.0) * full_wh
-            usable_soc_wh = max(0.0, current_soc_wh - min_soc_wh)
-
-            should_skip = usable_soc_wh >= required_wh
-
-            self.logger.log.debug(
-                f"Overnext-cluster abort: next={next_cluster.describe(localtime=True)}, "
-                f"overnext={overnext.describe(localtime=True)}, "
-                f"total_hours={total_hours:.1f}h, "
-                f"required={required_wh:.0f}Wh, "
-                f"usable_soc={usable_soc_wh:.0f}Wh, "
-                f"skip={should_skip}"
-            )
-            if should_skip:
-                self.logger.log.info(
-                    f"Overnext-cluster abort details: "
-                    f"horizon to overnext cluster = "
-                    f"{overnext.describe(localtime=True)} "
-                    f"({total_hours:.1f}h from now), "
-                    f"required={required_wh:.0f}Wh, "
-                    f"usable_soc={usable_soc_wh:.0f}Wh."
-                )
-                self._record_abort_fired("battery_overnext")
-            return should_skip
-
-        except Exception as e:
-            self.logger.log.error(
-                f"Overnext-cluster abort check failed: {e}. "
-                "Keeping charging allowed."
-            )
-            return False
 
     def _abort_charging_negative_price_ahead(self):
         """
@@ -3057,35 +3361,75 @@ class Conditions:
             )
             return
 
+        # Reserve refill is an explicit user override ("always
+        # hold the boundary, regardless of when"): its matched
+        # condition skips ALL price/time aborts (economic rule,
+        # hard cap, cheaper cluster, solar sufficiency, SOC
+        # scheduler target -- the refill boundary is the user's
+        # own setting and may sit above it). The condition itself
+        # stops matching once the boundary is reached, and the
+        # keeper's demand caps still limit the import while
+        # refilling.
+        if operation_mode == "charging" and str(
+                condition_result.condition or "").startswith(
+                "Reserve refill"):
+            self.logger.log.debug(
+                "Reserve refill active -- price/time aborts "
+                "skipped (keeper demand caps still apply).")
+            return
+
+        # Simulation shadow bookkeeping: remember the LIVE economic
+        # verdict of this cycle (if the loop reaches it) so the
+        # projection can be compared against it afterwards. Pure
+        # observation -- see _simulation_shadow_compare.
+        economic_abort_verdict = None
         for key, func in self.abort_conditions_by_operation_mode.get(
                 operation_mode + "_abort", {}).items():
             try:
-                if func():
+                _result = func()
+                if operation_mode == "charging" and key.startswith(
+                        "Abort charge - above economic threshold"):
+                    economic_abort_verdict = bool(_result)
+                if _result:
                     condition_result.execute = False
                     condition_result.condition = key
                     if operation_mode == "charging":
-                        # A charge shot in an active charge window was
-                        # vetoed this cycle (economic marginal rule,
-                        # SOC target, outlier leash, ...). With
-                        # discharge_fallthrough_on_charge_veto on, the
-                        # discharging-abort lambda lets the battery
-                        # fall through to the regular discharge rules
-                        # instead of idling the window away.
+                        # Vetoed charge shot. Fall-through discharge
+                        # only while the bridge check holds; otherwise
+                        # hold (grid serves the loads).
                         self.charging_window_vetoed = True
                         if getattr(
                                 self.config,
                                 "discharge_fallthrough_on_charge_veto",
                                 False):
-                            self.logger.log.info(
-                                "Charge window vetoed (%s) -- discharge "
-                                "fall-through active, surplus rules "
-                                "decide.", key
-                            )
+                            if self._charge_window_bridge_feasible():
+                                self.logger.log.info(
+                                    "Charge window vetoed (%s) -- discharge "
+                                    "fall-through active, surplus rules "
+                                    "decide.", key
+                                )
+                            else:
+                                self.charging_window_vetoed = False
+                                self.logger.log.info(
+                                    "Charge window vetoed (%s) -- fall-through "
+                                    "suppressed (bridge check): the pack "
+                                    "cannot hold out until the next charge "
+                                    "window, keeping the energy; the grid "
+                                    "serves the loads.", key
+                                )
                     break
             except Exception as e:
                 self.logger.log.error(
                     f"Error evaluating abort condition {key}: {e}"
                 )
+
+        # Simulation shadow: observation only, after the decision is
+        # final. Never touches condition_result.
+        if operation_mode == "charging" \
+                and economic_abort_verdict is not None \
+                and getattr(getattr(self, "config", None),
+                            "economic_simulation_shadow", False):
+            self._simulation_shadow_compare(economic_abort_verdict)
 
     # ------------------------------------------------------------------
     # Surplus / discharge math
@@ -3108,15 +3452,379 @@ class Conditions:
                 next_start = blk_start
         return next_start
 
+    def _charge_chains(self):
+        """Merged, time-sorted charge windows [(start, end), ...]."""
+        from datetime import timezone
+
+        windows = []
+        for blk in self._charge_blocks:
+            blk_start = (blk.get_start_datetime()
+                         if hasattr(blk, "get_start_datetime") else None)
+            blk_end = (blk.get_end_datetime()
+                       if hasattr(blk, "get_end_datetime") else None)
+            if blk_start is None or blk_end is None:
+                continue
+            if blk_start.tzinfo is None:
+                blk_start = blk_start.replace(tzinfo=timezone.utc)
+            if blk_end.tzinfo is None:
+                blk_end = blk_end.replace(tzinfo=timezone.utc)
+            if blk_end <= blk_start:
+                continue
+            windows.append([blk_start, blk_end])
+        windows.sort(key=lambda win: win[0])
+
+        merged = []
+        for win_start, win_end in windows:
+            if merged and win_start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], win_end)
+            else:
+                merged.append([win_start, win_end])
+        return [(win_start, win_end) for win_start, win_end in merged]
+
+    def _charge_bridge_demand(self):
+        """Demand up to the cheaper refill: (demand_wh, horizon_end, key)."""
+        from datetime import datetime, timezone
+
+        avg_list = self.statsmanager.get_data(
+            "powerconsumption", "hourly_watt_average")
+        avg_per_hour = round(self._watt_average(avg_list), 2)
+        if avg_per_hour <= 0.0:
+            return None, None, None
+
+        now_utc = datetime.now(timezone.utc)
+        chains = self._charge_chains()
+        if not chains:
+            return None, None, None
+
+        current = None
+        for idx, (win_start, win_end) in enumerate(chains):
+            if win_start <= now_utc < win_end:
+                current = idx
+                break
+        window_key = (chains[current][0].isoformat()
+                      if current is not None else None)
+
+        # Cheapest remaining charge quarter -- the refill the economic
+        # rule compares against. Only relevant while it is actually
+        # cheaper than the current quarter, otherwise this is no
+        # deferral.
+        cheapest_start = None
+        cheapest_price = None
+        try:
+            cur_price = self.items.get_current_price(convert=False)
+        except Exception:
+            cur_price = None
+        for it in self.items.get_current_list():
+            if not self._item_charge_covered(it):
+                continue
+            q_start = it.get_start_datetime()
+            if q_start is None:
+                continue
+            if q_start.tzinfo is None:
+                q_start = q_start.replace(tzinfo=timezone.utc)
+            if q_start <= now_utc:
+                continue
+            try:
+                price = float(it.get_price(convert=False))
+            except (TypeError, ValueError):
+                continue
+            if cheapest_price is None or price < cheapest_price:
+                cheapest_price = price
+                cheapest_start = q_start
+
+        horizon_end = None
+        if (cheapest_start is not None and cur_price is not None
+                and cheapest_price < float(cur_price)):
+            # Deferral target: the refill starts with the window holding
+            # the cheapest remaining quarter. Inside the running window
+            # it starts at that quarter (clamped to now).
+            for win_start, win_end in chains:
+                if win_start <= cheapest_start < win_end:
+                    horizon_end = (win_start if win_start > now_utc
+                                   else cheapest_start)
+                    break
+            else:
+                horizon_end = cheapest_start
+
+        if horizon_end is None or horizon_end <= now_utc:
+            # No cheaper refill ahead: horizon = the next charge window
+            # after the running one (mirror of _calculate_required_
+            # capacity's fallback when there is none).
+            if current is not None and current + 1 < len(chains):
+                horizon_end = chains[current + 1][0]
+            else:
+                for win_start, _win_end in chains:
+                    if win_start > now_utc:
+                        horizon_end = win_start
+                        break
+        if horizon_end is None or horizon_end <= now_utc:
+            # No further charge window inside the known horizon: fall
+            # back to the last known block end (mirror of
+            # _calculate_required_capacity) so the check still sees a
+            # finite horizon instead of going silent -- and silently
+            # dropping the precondition.
+            for blk in (list(self._charge_blocks)
+                        + list(self._discharge_blocks)):
+                blk_end = (blk.get_end_datetime()
+                           if hasattr(blk, "get_end_datetime") else None)
+                if blk_end is None:
+                    continue
+                if blk_end.tzinfo is None:
+                    blk_end = blk_end.replace(tzinfo=timezone.utc)
+                if horizon_end is None or blk_end > horizon_end:
+                    horizon_end = blk_end
+        if horizon_end is None or horizon_end <= now_utc:
+            return None, None, None
+
+        hours = (horizon_end - now_utc).total_seconds() / 3600.0
+        demand_wh = hours * avg_per_hour
+        profile, ref_day = self._reference_consumption_profile()
+        self._consumption_ref_day = ref_day
+        if profile is not None:
+            demand_wh = self._profile_wh_between(
+                profile, now_utc, horizon_end)
+        return demand_wh, horizon_end, window_key
+
+    def _charge_window_bridge_feasible(self):
+        """
+        Latched per window: does the pack cover the demand until the
+        cheaper refill (<- the veto's "we do not have to charge" claim)?
+        True -> veto allowed; False -> charge, and no fall-through.
+        """
+        cls = type(self)
+        try:
+            if not self.essunit:
+                return True
+            demand_wh, horizon_end, window_key = self._charge_bridge_demand()
+            if demand_wh is None:
+                return True
+
+            if window_key is not None and cls._bridge_latch_key == window_key:
+                return cls._bridge_latch_verdict
+
+            current_soc_wh = float(self.essunit.get_battery_current_wh() or 0)
+            min_wh = float(self.essunit.get_battery_min_wh() or 0)
+            usable_wh = max(0.0, current_soc_wh - min_wh)
+            reserve_wh = 0.10 * current_soc_wh
+            verdict = usable_wh >= demand_wh + reserve_wh
+
+            if window_key is not None:
+                cls._bridge_latch_key = window_key
+                cls._bridge_latch_verdict = verdict
+
+            try:
+                from core.timeutilities import TimeUtilities
+                local_end = TimeUtilities.convert_utc_to_local(
+                    horizon_end, False)
+                end_txt = (local_end.strftime("%H:%M")
+                           if local_end is not None else "?")
+            except Exception:
+                end_txt = horizon_end.isoformat()
+            if verdict:
+                message = "pack holds out, price veto allowed."
+            else:
+                message = ("pack does NOT hold out: charging, no economic "
+                           "veto (and no fall-through discharge in this "
+                           "window).")
+            ref_day = getattr(self, "_consumption_ref_day", None)
+            source = (f" (worst day {ref_day})" if ref_day
+                      else " (flat long-term average)")
+            if window_key is not None:
+                self.logger.log.info(
+                    f"Charge-window bridge check: usable "
+                    f"{usable_wh / 1000:.2f} kWh vs demand "
+                    f"{demand_wh / 1000:.2f} kWh + reserve "
+                    f"{reserve_wh / 1000:.2f} kWh until the refill "
+                    f"opportunity ({end_txt}){source} -> {message}")
+            return verdict
+        except Exception as e:
+            self.logger.log.warning(
+                f"Charge-window bridge check failed: {e}. "
+                "Keeping the economic rule unchanged."
+            )
+            return True
+
+    REFERENCE_DAYS = 7  # look-back window for the reference day
+
+    @staticmethod
+    def reference_consumption_day(by_day, days=REFERENCE_DAYS, today=None):
+        """
+        Recent day with the highest consumption in hourly_wh_by_day:
+        (profile, day_iso, total_wh), or (None, None, 0.0). One truth for
+        the demand reference (control, chart, stats page).
+        """
+        if not isinstance(by_day, dict):
+            return None, None, 0.0
+        from datetime import date as _date, timedelta as _td
+        if today is None:
+            today = _date.today()
+        oldest = (today - _td(days=days)).isoformat()
+        candidates = []
+        for day_iso, values in by_day.items():
+            if not isinstance(values, (list, tuple)) or len(values) != 24:
+                continue
+            if str(day_iso) < oldest:
+                continue
+            try:
+                profile = [float(v or 0.0) for v in values]
+            except (TypeError, ValueError):
+                continue
+            total = sum(profile)
+            if total > 0.0:
+                candidates.append((total, str(day_iso), profile))
+        if not candidates:
+            return None, None, 0.0
+        total, day_iso, profile = max(candidates, key=lambda c: c[0])
+        return profile, day_iso, total
+
+    def _reference_consumption_profile(self):
+        """
+        Hourly shape (Wh per local hour) of the worst of the last
+        REFERENCE_DAYS days: (profile, day_iso), or (None, None) when
+        there is no recent hourly history (callers use the flat average).
+        """
+        try:
+            profile, day_iso, total = self.reference_consumption_day(
+                self.statsmanager.get_data(
+                    "powerconsumption", "hourly_wh_by_day"))
+        except Exception as e:
+            self.logger.log.debug(
+                f"Consumption reference profile unavailable: {e}")
+            return None, None
+        if profile is None:
+            return None, None
+        self.logger.log.debug(
+            f"Consumption reference day {day_iso}: {total:.0f} Wh "
+            f"(worst of the last {self.REFERENCE_DAYS} days)")
+        return profile, day_iso
+
+    PROFILE_DAYS = 14       # look-back window for the forecast profile
+    PROFILE_MIN_DAYS = 3    # complete days before a profile is trusted
+
+    @staticmethod
+    def average_consumption_profile(by_day, days=PROFILE_DAYS, today=None):
+        """
+        Median hourly shape (Wh per local hour) over the last `days`
+        COMPLETE days in hourly_wh_by_day: (profile, n_days), or
+        (None, n_days) when fewer than PROFILE_MIN_DAYS usable days
+        exist (callers then fall back to the flat hourly average).
+
+        Median, not mean: one guest-heavy or holiday day must not
+        inflate every future evening. Today is excluded -- its array
+        still holds zeros for the hours that have not happened yet.
+        This is the FORECAST profile; reserve/safety checks keep using
+        the worst-day reference above.
+        """
+        if not isinstance(by_day, dict):
+            return None, 0
+        from datetime import date as _date, timedelta as _td
+        if today is None:
+            today = _date.today()
+        oldest = (today - _td(days=days)).isoformat()
+        today_iso = today.isoformat()
+        profiles = []
+        for day_iso, values in by_day.items():
+            day_iso = str(day_iso)
+            if day_iso < oldest or day_iso >= today_iso:
+                continue
+            if not isinstance(values, (list, tuple)) or len(values) != 24:
+                continue
+            try:
+                profile = [float(v or 0.0) for v in values]
+            except (TypeError, ValueError):
+                continue
+            if any(v < 0.0 for v in profile) or sum(profile) <= 0.0:
+                continue
+            profiles.append(profile)
+        if len(profiles) < Conditions.PROFILE_MIN_DAYS:
+            return None, len(profiles)
+        median_profile = []
+        for hour in range(24):
+            column = sorted(p[hour] for p in profiles)
+            mid = len(column) // 2
+            if len(column) % 2:
+                median_profile.append(column[mid])
+            else:
+                median_profile.append(
+                    (column[mid - 1] + column[mid]) / 2.0)
+        return median_profile, len(profiles)
+
+    def _forecast_consumption_profile(self):
+        """
+        Median profile of the recent complete days: (profile, n_days),
+        or (None, n_days) -- callers fall back to the flat average.
+        """
+        try:
+            profile, n_days = self.average_consumption_profile(
+                self.statsmanager.get_data(
+                    "powerconsumption", "hourly_wh_by_day"))
+        except Exception as e:
+            self.logger.log.debug(
+                f"Forecast consumption profile unavailable: {e}")
+            return None, 0
+        if profile is None:
+            self.logger.log.debug(
+                f"Forecast consumption profile: only {n_days} usable "
+                f"day(s) (< {self.PROFILE_MIN_DAYS}), flat average.")
+            return None, n_days
+        self.logger.log.debug(
+            f"Forecast consumption profile: median of {n_days} days "
+            f"({sum(profile):.0f} Wh/day shape).")
+        return profile, n_days
+
+    def get_consumption_reference(self):
+        """{"day": iso, "wh": total, "hourly": [24]} or None (API/stats)."""
+        try:
+            profile, day_iso, total = self.reference_consumption_day(
+                self.statsmanager.get_data(
+                    "powerconsumption", "hourly_wh_by_day"))
+        except Exception:
+            return None
+        if profile is None:
+            return None
+        return {
+            "day": day_iso,
+            "wh": round(total, 1),
+            "hourly": [round(v, 1) for v in profile],
+        }
+
+    @staticmethod
+    def _profile_wh_between(profile, start_dt, end_dt):
+        """Wh of a 24-hour profile over [start, end), partial hours pro rata."""
+        from datetime import timedelta
+        from core.timeutilities import TimeUtilities
+
+        if not profile:
+            return 0.0
+        local_start = TimeUtilities.convert_utc_to_local(start_dt, False)
+        local_end = TimeUtilities.convert_utc_to_local(end_dt, False)
+        if local_start is None or local_end is None:
+            return 0.0
+        if local_end <= local_start:
+            return 0.0
+        total = 0.0
+        cursor = local_start
+        while cursor < local_end:
+            next_hour = cursor.replace(
+                minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            slice_end = min(next_hour, local_end)
+            fraction = (slice_end - cursor).total_seconds() / 3600.0
+            total += profile[cursor.hour] * fraction
+            cursor = slice_end
+        return total
+
     def _calculate_required_capacity(self, future_high_blocks):
         """
-        Required reserve = expected average consumption rate * the
-        wall-clock span we still need to bridge before the next charge
-        block -- counted ONCE. The old per-block remainder sum was a
-        triangular overcount (17 sequential blocks summed ~150 h of
-        "time until block end" instead of ~17 h), inflating the reserve
-        to ~131 kWh -- 12x the pack -- which pinned the discharge
-        surplus to zero and blocked every discharge.
+        Required reserve = expected consumption over the wall-clock span
+        we still need to bridge before the next charge block -- counted
+        ONCE. The old per-block remainder sum was a triangular overcount
+        (17 sequential blocks summed ~150 h of "time until block end"
+        instead of ~17 h), inflating the reserve to ~131 kWh -- 12x the
+        pack -- which pinned the discharge surplus to zero and blocked
+        every discharge.
+
+        Uses the worst recent day's hourly profile; flat average as the
+        fallback when there is no recent history.
         """
         avg_list = self.statsmanager.get_data(
             "powerconsumption", "hourly_watt_average"
@@ -3154,9 +3862,112 @@ class Conditions:
 
         total_minutes = max(
             0.0, (span_end - now_utc).total_seconds() / 60.0)
-        required = (total_minutes / 60.0) * avg_consumption_per_hour * 1.10
-        self.logger.log.debug(f"Required capacity: {required:.2f} Wh")
+        profile, ref_day = self._reference_consumption_profile()
+        if profile is not None:
+            required = self._profile_wh_between(
+                profile, now_utc, span_end) * 1.10
+        else:
+            required = (total_minutes / 60.0) * avg_consumption_per_hour * 1.10
+        self.logger.log.debug(
+            f"Required capacity: {required:.2f} Wh "
+            f"(reference day {ref_day or 'flat average'})")
         return required
+
+    def _reserve_boundary_percent(self, require_hold=False):
+        """Demand reserve boundary (%), or None when inactive.
+
+        The boundary down to which the NORMAL discharge may drain
+        (and, with grid_demand_reserve_hold on, the boundary the
+        battery is refilled back up to): the soft floor while the
+        monthly bonus is still reachable, otherwise the hard
+        floor. Cascade example (Venus 60 / hard 65 / soft 70):
+        normal stops at 70 % while the bonus is open, at 65 % once
+        it is lost; soft shaving then spends down to 65 % and hard
+        shaving to the Venus minimum. Effective floors fold the
+        Venus minimum in (max of config and Venus), exactly like
+        the keeper side."""
+        try:
+            cfg = self.config
+            if not bool(getattr(cfg, "grid_tariff_enabled", False)):
+                return None
+            if not bool(getattr(cfg, "grid_demand_peak_shaving", False)):
+                return None
+            if require_hold and not bool(getattr(
+                    cfg, "grid_demand_reserve_hold", False)):
+                return None
+            venus_min_pct = None
+            try:
+                venus_min_pct = self.essunit.get_battery_minimum_soc_limit()
+            except Exception:
+                venus_min_pct = None
+            from core.griddemand import effective_soc_floor
+            hard_floor = effective_soc_floor(
+                float(getattr(
+                    cfg, "grid_demand_peak_shaving_min_soc_percent", 30.0)
+                    or 30.0),
+                venus_min_pct)
+            reserve_pct = hard_floor
+            # Soft tier reserve only while the bonus is still
+            # reachable this month (closed-block peak below target).
+            target_w = float(getattr(
+                cfg, "grid_demand_peak_target_w", 0.0) or 0.0)
+            if (bool(getattr(cfg, "grid_demand_peak_soft_shaving", False))
+                    and target_w > 0):
+                month_peak_w = None
+                try:
+                    month_peak_w = float(
+                        self.statsmanager.get_data(
+                            "griddemand", "month_peak_w") or 0.0)
+                except Exception:
+                    month_peak_w = None
+                if month_peak_w is not None and month_peak_w < target_w:
+                    soft_floor = effective_soc_floor(
+                        float(getattr(
+                            cfg,
+                            "grid_demand_peak_soft_shaving_min_soc_percent",
+                            50.0) or 50.0),
+                        venus_min_pct)
+                    reserve_pct = max(reserve_pct, soft_floor)
+            return reserve_pct
+        except Exception:
+            return None
+
+    def _reserve_refill_active(self):
+        """True while reserve-hold is on and the SOC sits below the
+        reserve boundary -- charge right away, regardless of time
+        and price. Unknown SOC -> False (never refill blind)."""
+        boundary = self._reserve_boundary_percent(require_hold=True)
+        if boundary is None:
+            return False
+        try:
+            soc_pct = float(self.essunit.get_soc())
+        except (TypeError, ValueError, AttributeError):
+            return False
+        return soc_pct < boundary
+
+    def _shaving_reserve_min_wh(self):
+        """SOC floor (Wh) the economic discharge must preserve for
+        peak shaving, or 0 when shaving is not configured/active.
+
+        The shaving floors (hard tier, and the soft tier while the
+        monthly bonus is still reachable) only ever gated the
+        shaving discharge itself -- the normal economic discharge
+        balanced against the Venus minimum only and routinely
+        drained the pack below them (verified live: SOC 61 % at a
+        65 % hard floor, shaving long since disarmed). Reserving
+        the floor here makes the tiers actually available when a
+        peak arrives. Effective floors fold the Venus minimum in
+        (max of config and Venus), exactly like the keeper side."""
+        try:
+            reserve_pct = self._reserve_boundary_percent()
+            if reserve_pct is None:
+                return 0.0
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+            if full_wh <= 0:
+                return 0.0
+            return reserve_pct / 100.0 * full_wh
+        except Exception:
+            return 0.0
 
     def _calculate_available_surplus(self, future_high_blocks):
         if not self.essunit:
@@ -3164,6 +3975,9 @@ class Conditions:
             return 0, 0, 0
         current_soc = self.essunit.get_battery_current_wh() or 0
         min_soc = self.essunit.get_battery_min_wh() or 0
+        # Preserve the peak-shaving reserve: economic discharge may
+        # not eat the SOC the shaving tiers need to stay armed.
+        min_soc = max(min_soc, self._shaving_reserve_min_wh())
         required = self._calculate_required_capacity(future_high_blocks)
         buffer = 0.10 * current_soc
         self.available_surplus = max(
@@ -3174,11 +3988,54 @@ class Conditions:
         )
         return current_soc, min_soc, required
 
+    def _above_reserve_boundary(self):
+        """True while the SOC sits above the normal-discharge
+        reserve boundary (soft floor while the bonus is reachable,
+        else hard floor). No boundary configured (tariff/shaving
+        off) -> True, i.e. legacy block behaviour. Unreadable SOC
+        with an active boundary -> False (never blindly drain
+        through the reserve)."""
+        boundary_pct = self._reserve_boundary_percent()
+        if boundary_pct is None:
+            return True
+        try:
+            current_wh = float(self.essunit.get_battery_current_wh() or 0)
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+        except Exception:
+            return False
+        if full_wh <= 0:
+            return False
+        return current_wh > boundary_pct / 100.0 * full_wh
+
+    def _make_block_discharge_condition(self, blk, future_high):
+        """Block-active condition gated by the NORMAL discharge
+        permission. The per-block conditions used to fire on
+        'block active' alone, bypassing the surplus/reserve math
+        entirely -- an active highest-price block drained the pack
+        straight through the hard/soft reserve boundary (and, with
+        reserve-hold refilling to the boundary, immediately undid
+        the refill). Blocks now require the SOC to sit above the
+        reserve boundary; with reserve-hold on they additionally
+        require the full surplus permission (buffer/required
+        headroom), so charge-to-boundary and block discharge do
+        not seesaw around the boundary every cycle."""
+        def _check():
+            if not blk.is_active_now():
+                return False
+            if not self._above_reserve_boundary():
+                return False
+            if self._reserve_boundary_percent(require_hold=True) \
+                    is not None:
+                return self._calculate_discharge_conditions(future_high)
+            return True
+        return _check
+
     def _calculate_discharge_conditions(self, future_high_blocks):
         if not self.essunit:
             return False
         current_soc = self.essunit.get_battery_current_wh() or 0
         min_soc = self.essunit.get_battery_min_wh() or 0
+        min_soc = max(min_soc, self._shaving_reserve_min_wh())
         required = self._calculate_required_capacity(future_high_blocks)
 
         if future_high_blocks:

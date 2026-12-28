@@ -29,12 +29,13 @@ import json
 import os
 import socket
 import sys
+import time
 from typing import Tuple
 
 from core.log import CustomLogger
 from core.mqttclient import MqttClient, MqttResult, Subscribers, PvInverterResults, GridMetersResults
 from essunit.abstract_classes.essunit import ESSUnit, ESSStatus
-from essunit.setpointkeeper import get_keeper
+from essunit.setpointkeeper import get_keeper, peek_keeper
 from core.config import Config
 
 
@@ -47,7 +48,21 @@ class Victron(ESSUnit):
         self.ip_address = kwargs.get("ip_address", "venus.local")
         self.user = kwargs.get("user", "")
         self.password = kwargs.get("password", "")
+        # Discharge gate value (SD MaxDischargePower) restored when
+        # discharge is granted; -1 = unlimited (GUI "AUS").
         self.max_discharge_power = kwargs.get("max_discharge_power", -1)
+        # Observation runs (e.g. SEUSS in Docker against a foreign
+        # live system) must be unable to write ANY register: every
+        # setter, the keeper bridge and the low-level publish
+        # helpers check this flag. Tracked here AND refreshed from
+        # the live config in handle_config_update, so an editor
+        # toggle takes effect without a restart.
+        self.only_observation = bool(kwargs.get("only_observation", False))
+        # Device family: "vebus" (MultiPlus/Quattro hub4 keeper) or
+        # "multi_rs" (Multi RS Solar / RS via the acsystem Ess
+        # setpoint -- same keeper logic, different write topic).
+        _dt = str(kwargs.get("device_type", "vebus")).strip().lower()
+        self.device_type = _dt if _dt in ("vebus", "multi_rs") else "vebus"
         self.mqtt_port = 1883
         self.subsribers = Subscribers()
         self.inverters = PvInverterResults()
@@ -82,11 +97,6 @@ class Victron(ESSUnit):
         # a band threshold under load. None = not yet detected.
         self._detected_pack_full_voltage = None
 
-        # Control backend: "classic" (Schedule/Charge Day + MaxDischargePower
-        # toggles). The former "dynamic_ess" backend was removed 2026-10:
-        # its leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        # scheduled charging on VenusOS 3.7x. Only classic remains.
-        self._control_backend = "classic"
         # SetpointKeeper: prozessweites Singleton (lazily via
         # self._keeper()); start/stopp durch set_charge/set_discharge.
         self._hub4_available = None      # None = not probed yet
@@ -99,32 +109,97 @@ class Victron(ESSUnit):
         enabled_value = victron_ess_unit.get('enabled') if victron_ess_unit else False
         only_observation_value = victron_ess_unit.get('only_observation') if victron_ess_unit else False
 
-        # Re-resolve the control backend on every config change so the
-        # editor switch takes effect without a process restart.
-        try:
-            backend = self.resolve_control_backend(
-                config_data.get("control_backend", "auto")
-            )
-            if backend != self._control_backend:
-                self.logger.log.info(
-                    f"Control backend changed: {self._control_backend} -> {backend}"
-                )
-                self._control_backend = backend
-        except Exception as e:
-            self.logger.log.warning(f"Control backend re-resolve failed: {e}")
-
-        if not enabled_value or only_observation_value:
+        self.only_observation = bool(only_observation_value)
+        _dt = str(
+            (victron_ess_unit or {}).get("device_type", "vebus")
+        ).strip().lower()
+        self.device_type = _dt if _dt in ("vebus", "multi_rs") else "vebus"
+        if only_observation_value:
+            # Observation locks only the charge/discharge writers
+            # (see _observation_blocked call sites): the classic
+            # reset path (set_charge('off') + set_discharge('on'))
+            # must not publish scheduler/discharge registers, but an
+            # existing grid-setpoint regulation (demand limiter /
+            # manual overlay) is left untouched -- it deactivates
+            # itself via its own inactive state (e.g. feed-in -1).
             self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
-            self.logger.log.info(f"ESS Unit {self._name} has been disabled or in observation mode.")
+            self.logger.log.info(
+                f"ESS Unit {self._name} is in observation mode: "
+                f"charge/discharge writes locked.")
+        elif not enabled_value:
+            self.logger.log.debug(f"ESS Unit {self._name} handle configuration change.")
+            self.logger.log.info(f"ESS Unit {self._name} has been disabled.")
             self.logger.log.info(f"Charging mode is deactivated.")
             self.logger.log.info(f"Discharge mode is activated.")
-            if self.hub4_available():
-                # Kein Steuerrecht: Setpoint-Streaming aus (Verfall ->
-                # neutral); das SD-Setting wird nie angeruehrt.
-                self._keeper().set_hands_off()
-            else:
-                self.set_charge('off')
-                self.set_discharge('on')
+            # No control authority: silence an existing keeper
+            # (peek only -- never creates one); SD settings stay
+            # untouched. The classic SD-toggle backend was removed
+            # with the Venus >= 3.50 requirement.
+            self.set_hands_off()
+
+    _system_name_cache = {}  # unit_id -> (name|None, monotonic ts)
+
+    def get_system_name(self):
+        """Venus system name (Settings/SystemSetup/SystemName).
+
+        Fast path: the keeper's live store (peek only -- never spawns
+        a keeper from a read-only path). Fallback for runs without a
+        keeper (observation/hands-off): a throttled one-shot read
+        via the regular subscribe_multiple flow (the same flush the
+        main subscription uses; a lone subscribe + R request gets
+        no answer via VRM). Cached 10 min per unit, including empty
+        results, so an unset name costs one slow read per 10 min
+        instead of one per cycle."""
+        try:
+            keeper = peek_keeper(
+                self.unit_id, getattr(self, "device_type", "vebus"))
+            if keeper is not None and hasattr(keeper, "get_system_name"):
+                name = keeper.get_system_name()
+                if name:
+                    return name
+        except Exception:
+            pass
+        uid = getattr(self, "unit_id", None)
+        if not uid:
+            return None
+        _now = time.monotonic()
+        _cached = self._system_name_cache.get(uid)
+        if _cached is not None and (_now - _cached[1]) < 600.0:
+            return _cached[0]
+        name = None
+        try:
+            subs = Subscribers()
+            topic = (f"System:N/{uid}/settings/0/Settings/SystemSetup/"
+                     f"SystemName")
+            with MqttClient(self.mqtt_config) as mqtt:
+                if mqtt.subscribe_multiple(subs, [topic]) == 0:
+                    raw = subs.get('System', 'SystemName')
+                    value = self._process_result(raw)
+                    if isinstance(value, str) and value.strip():
+                        name = value.strip()
+        except Exception:
+            name = None
+        self._system_name_cache[uid] = (name, _now)
+        return name
+
+    def get_max_discharge_power_config(self):
+        """The configured restore value for the SD discharge gate
+        (ess_unit max_discharge_power; -1 = unlimited)."""
+        try:
+            return float(self.max_discharge_power)
+        except (TypeError, ValueError):
+            return None
+
+    def get_max_discharge_power_register(self):
+        """Current SD setting MaxDischargePower (GX ESS 'Limit
+        inverter power'): -1 = unlimited/off, 0 = discharge blocked,
+        >0 = watt cap. None when no value has been received yet."""
+        try:
+            value = self._process_result(
+                self.subsribers.get('DisCharge', 'MaxDischargePower'))
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def get_battery_current_voltage(self):
         try:
@@ -243,6 +318,8 @@ class Victron(ESSUnit):
         return soc
 
     def set_active_soc_limit(self, value):
+        if self._observation_blocked("set active SOC limit"):
+            return
         try:
             current_value = self._process_result(self.subsribers.get('Control', 'ActiveSocLimit'))
             if value == current_value: return
@@ -251,134 +328,287 @@ class Victron(ESSUnit):
             self.logger.log.error(f"Error: {e}")
 
     # ------------------------------------------------------------------
-    # SetpointKeeper-Bruecke: hub4-Firmware steuert Laden UND die
-    # Entlade-Gate-Freigabe ueber den RAM-Grid-Setpoint; die
-    # SD-Settings (MaxDischargePower, Scheduler Day/Duration/Soc) und
-    # der ForceCharge-Override sind kein Steuerkanal mehr.
+    # SetpointKeeper bridge: on hub4 firmware charging AND the
+    # discharge-grant run through the RAM grid setpoint; the SD
+    # settings (MaxDischargePower, scheduler Day/Duration/Soc) and
+    # the ForceCharge override are no control channels.
     # ------------------------------------------------------------------
 
+    def _observation_blocked(self, action):
+        """
+        True (and logged) when this unit runs in observation mode.
+        Scope is deliberately narrow: only the Victron
+        charge/discharge writers (set_charge, set_discharge, active
+        SOC limit and the classic register publishes behind them)
+        are locked. Grid-setpoint regulation (manual feed-in overlay
+        and the demand limiter, both keeper-based) is NOT locked --
+        it deactivates itself via its own inactive state (feed-in
+        slider at -1), and smart switches are independent actuators
+        that follow their own decisions in every mode.
+        """
+        if getattr(self, "only_observation", False):
+            self.logger.log.warning(
+                f"{self._name}: observation mode -- blocked {action} "
+                f"(no writes to the device).")
+            return True
+        return False
+
     def _keeper(self):
-        """Prozess-Singleton (die essunit-Objekte werden pro
-        Evaluationszyklus neu gebaut)."""
+        """Process singleton (essunit objects are rebuilt per cycle)."""
         return get_keeper(
-            self.mqtt_config, self.unit_id, self.max_discharge_power,
-            logger=self.logger)
+            self.mqtt_config, self.unit_id,
+            logger=self.logger,
+            device_type=getattr(self, "device_type", "vebus"))
 
     def _keeper_charge_power_w(self):
         """
-        Ziel-Ladeleistung (W) -- dieselbe Auto-Erkennung wie die
-        Economic-Strategie (measured-first): last_grid_charge_power_w
-        -> GX/BMS-Capability -> Default 2500 W.
+        Charge COMMAND side: a deliberately HIGH target -- the ESS
+        loop self-regulates at the physical ceiling; commanding more
+        than possible simply caps (user-verified live 2026-10-06: a
+        32000 W setpoint charged at the system's full rate, and the
+        old "measured 2628 W" was never a hardware limit, just the
+        stored echo of our own earlier command). No measured/
+        capability resolution here: a stored measured value is
+        CIRCULAR on the command side -- it can only ratchet down,
+        never up. The measured value stays on the PLANNING side
+        (conditions._resolve_charge_power_w), where it measures the
+        self-capped reality.
         """
-        measured = 0.0
+        return 32000.0
+
+    def set_manual_feedin(self, watts):
+        """
+        Manual grid overlay (the UI slider): -1 deactivates, 0 holds the
+        grid neutral, > 0 feeds that many watts into the grid. hub4
+        setpoint path only: the classic register backend has no such
+        channel. Returns True when the command reached the keeper.
+        """
+        if self._hub4_decision():
+            self._keeper().set_manual_feedin(watts)
+            return True
+        self.logger.log.warning(
+            "Manual grid overlay needs the ESS setpoint path "
+            "(hub4 keeper on VE.Bus, acsystem Ess on Multi RS).")
+        return False
+
+    def get_manual_feedin(self):
+        """(active, watts) of the manual grid feed-in. Read-only: this
+        must NEVER create a keeper (an observation run would otherwise
+        spawn one that sits in HOLD and publishes a grid setpoint)."""
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                return keeper.get_manual_feedin()
+            except Exception:
+                pass
+        return (False, 0.0)
+
+    def update_manual_guard(self, allowed, reason=""):
+        """Cycle-side guard refresh for an active manual feed-in.
+        Read-only: only touches an already existing keeper."""
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                keeper.update_manual_guard(allowed, reason)
+            except Exception:
+                pass
+
+    def set_hands_off(self):
+        """
+        No control authority (observation / disabled): silence an
+        existing keeper. Uses peek -- it does NOT create a keeper, so a
+        pure observation run never spawns one/thread and never writes.
+        """
+        keeper = peek_keeper(self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            keeper.set_hands_off()
+
+    def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
+                           shaving=False, shaving_cap_w=0.0):
+        """
+        Grid demand limiter (demand charge) -> SetpointKeeper. hub4
+        setpoint path only: the classic register backend does not own the
+        grid import setpoint, so the demand cap cannot be enforced there.
+        Returns True when the values reached the keeper.
+        """
+        if getattr(self, "only_observation", False) and not (
+                hard_limit_w or charge_target_w or shaving
+                or shaving_cap_w):
+            # Pure reset (all zero/off) in observation mode: never
+            # create the keeper just to tell it "off" -- creating it
+            # would start its thread in HOLD and begin publishing
+            # grid setpoints. An ACTIVE limiter (hard > 0 etc.) is
+            # setpoint regulation and remains allowed (see
+            # _observation_blocked scope note).
+            return True
+        if self._hub4_decision():
+            self._keeper().set_demand_control(
+                hard_limit_w, charge_target_w, shaving, shaving_cap_w)
+            return True
+        return False
+
+    def get_demand_control(self):
+        """(hard_limit_w, charge_target_w, shaving, shaving_cap_w) from
+        the keeper. Read-only: never creates a keeper."""
+        keeper = peek_keeper(
+            self.unit_id, getattr(self, "device_type", "vebus"))
+        if keeper is not None:
+            try:
+                return keeper.get_demand_control()
+            except Exception:
+                pass
+        return (0.0, 0.0, False, 0.0)
+
+    def _rs_probe_available(self):
+        """One-shot read of the acsystem Ess setpoint path: True when
+        the RS aggregate service answers with a value."""
         try:
-            from core.statsmanager import StatsManager
-            val = StatsManager().get_data(
-                "powerconsumption", "last_grid_charge_power_w")
-            if isinstance(val, dict):
-                w = val.get("w", 0)
-                if isinstance(w, (int, float)) and w > 0:
-                    measured = float(w)
-            elif isinstance(val, (int, float)) and val > 0:
-                measured = float(val)
+            with MqttClient(self.mqtt_config) as mqtt:
+                result = MqttResult()
+                rc = mqtt.subscribe(
+                    result,
+                    f"N/{self.unit_id}/acsystem/0/Ess/AcPowerSetpoint")
+                return rc == 0 and result.result is not None
         except Exception:
-            measured = 0.0
-        capability = 0.0
-        try:
-            cap = self.get_max_charge_capability_w()
-            if cap and cap > 0:
-                capability = float(cap)
-        except Exception:
-            capability = 0.0
-        if measured > 0:
-            return measured
-        if capability > 0:
-            return capability
-        return 2500.0
+            return False
+
+    def _hub4_decision(self, timeout_s=3.0):
+        """
+        Tri-state hub4 probe for the charge/discharge writers:
+        True (hub4 present), False (definitively old firmware --
+        only from a previously completed probe) or None (still
+        unknown after waiting). The writers must NOT fall back to
+        classic SD writes while the probe is merely slow: at
+        startup that race wrote MaxDischargePower=0 into the SD
+        register (discharge blocked forever, guard heal aside) on
+        hub4 systems whose ProductName reply simply had not landed
+        yet. Unknown -> defer this cycle, decide next cycle.
+        A still-unknown result is cached for 30 s so old-firmware
+        systems do not pay the wait on every setter call.
+        """
+        known = getattr(self, "_hub4_available", None)
+        if known is not None:
+            return bool(known)
+        if time.time() < getattr(self, "_hub4_probe_after", 0.0):
+            return None
+        if getattr(self, "device_type", "vebus") == "multi_rs":
+            # RS family: probe the acsystem aggregate service's Ess
+            # setpoint path instead of the VE.Bus hub4 ProductName.
+            if self._rs_probe_available():
+                self._hub4_available = True
+                return True
+            self._hub4_probe_after = time.time() + 30.0
+            return None
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            try:
+                name = self._process_result(
+                    self.subsribers.get('Hub4', 'ProductName'))
+            except (TypeError, ValueError):
+                name = None
+            if name is not None:
+                self._hub4_available = True
+                return True
+            time.sleep(0.1)
+        self._hub4_probe_after = time.time() + 30.0
+        return None
 
     def set_discharge(self, status):
+        if self._observation_blocked("set discharge"):
+            return
         try:
             status_enum = ESSStatus(status.lower())
-            if self.hub4_available():
-                # Freiheit via Setpoint (FREE/HOLD); das SD-Setting
-                # wird einmalig im Guard beheilt, sonst nie angeruehrt.
+            hub4 = self._hub4_decision()
+            if hub4 is None:
+                self.logger.log.debug(
+                    "set_discharge deferred: hub4 probe pending")
+                return
+            if hub4:
+                # Keeper discharge grant only (FREE/HOLD setpoint
+                # modes). The physical SD gate lives in
+                # set_discharge_gate() so the caller can OR it with
+                # peak-shaving demand without double writes.
                 self._keeper().set_discharge(status_enum == ESSStatus.ON)
                 return
-            value = self._process_result(self.subsribers.get('DisCharge', 'MaxDischargePower'))
-            if status_enum == ESSStatus.ON:
-                if value == self.max_discharge_power: return
-                self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/MaxDischargePower", self.max_discharge_power)
-            elif status_enum == ESSStatus.OFF:
-                if value == 0: return
-                self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/MaxDischargePower", 0)
+            self.logger.log.error(
+                "set_discharge: hub4 ESS control not available -- "
+                "VenusOS >= 3.50 is required for control; no "
+                "classic SD fallback write performed.")
 
         except (TypeError, ValueError) as e:
+            self.logger.log.error(f"Error: {e}")
+
+    def set_discharge_gate(self, open_wanted):
+        """Physical SD discharge gate (MaxDischargePower), VE.Bus only.
+
+        Restored 2026-12-25: RAM-only HOLD left the pack steadily
+        discharging ~100 W because the keeper's house-PV estimate
+        misses AC-in-side flows/losses the ESS loop then covers from
+        the pack. The caller ORs the economic discharge grant with
+        peak-shaving demand, so the gate opens for planned discharge
+        or when a 15-min block average heads for the demand limit.
+        Edge-triggered: write only on deviation (closed -> 0 W block,
+        open -> configured user value verbatim). Multi RS keeps the
+        keeper-only path (gate unproven there); probe-pending defers
+        like the other writers."""
+        if self._observation_blocked("set discharge gate"):
+            return
+        if str(getattr(self, "device_type", "vebus") or "vebus"
+               ).strip().lower() != "vebus":
+            return
+        try:
+            if self._hub4_decision() is not True:
+                return
+            subsribers = getattr(self, "subsribers", None)
+            if subsribers is None:
+                return
+            desired = (getattr(self, "max_discharge_power", -1)
+                       if open_wanted else 0)
+            try:
+                desired_f = float(desired)
+            except (TypeError, ValueError):
+                desired_f = -1.0
+            current = self._process_result(
+                subsribers.get('DisCharge', 'MaxDischargePower'))
+            try:
+                current_f = float(current)
+            except (TypeError, ValueError):
+                current_f = None
+            if current_f != desired_f:
+                self.logger.log.info(
+                    f"{getattr(self, '_name', 'Victron')} SD "
+                    f"discharge gate -> {desired} W (was {current}).")
+                self._publish(
+                    f"/{self.unit_id}/settings/0/Settings/CGwacs/"
+                    f"MaxDischargePower", desired)
+        except Exception as e:
             self.logger.log.error(f"Error: {e}")
 
     def set_charge(self, status):
+        if self._observation_blocked("set charge"):
+            return
         try:
             status_enum = ESSStatus(status.lower())
+            hub4 = self._hub4_decision()
+            if hub4 is None:
+                self.logger.log.debug(
+                    "set_charge deferred: hub4 probe pending")
+                return
+            if not hub4:
+                self.logger.log.error(
+                    "set_charge: hub4 ESS control not available -- "
+                    "VenusOS >= 3.50 is required for control; no "
+                    "classic SD fallback write performed.")
+                return
             if status_enum == ESSStatus.ON:
-                if self.hub4_available():
-                    self._keeper().set_charge(True, self._keeper_charge_power_w())
-                else:
-                    value = self._process_result(
-                        self.subsribers.get('Schedule', 'Day'))
-                    if value == 7: return
-                    self._set_scheduler()
-                    self._publish(
-                        f"/{self.unit_id}/settings/0/Settings/CGwacs/"
-                        "BatteryLife/Schedule/Charge/0/Day", 7)
+                self._keeper().set_charge(True, self._keeper_charge_power_w())
             elif status_enum == ESSStatus.OFF:
-                if self.hub4_available():
-                    self._keeper().set_charge(False)
-                else:
-                    value = self._process_result(
-                        self.subsribers.get('Schedule', 'Day'))
-                    if value == -7: return
-                    self._publish(
-                        f"/{self.unit_id}/settings/0/Settings/CGwacs/"
-                        "BatteryLife/Schedule/Charge/0/Day", -7)
+                self._keeper().set_charge(False)
 
         except (TypeError, ValueError) as e:
             self.logger.log.error(f"Error: {e}")
-
-    def set_control_backend(self, backend):
-        """
-        Legacy shim -- older config.json files may carry
-        control_backend="dynamic_ess" (or "auto"). Only "classic"
-        exists; anything else resolves to classic.
-        """
-        if backend != "classic":
-            self.logger.log.info(
-                f"Control backend {backend!r} is no longer available -- "
-                "using classic."
-            )
-        self._control_backend = "classic"
-
-    def get_control_backend(self):
-        return self._control_backend
-
-    def resolve_control_backend(self, config):
-        """
-        Resolve the configured control backend. Only "classic" exists:
-        the former dynamic_ess backend was removed (2026-10) -- its
-        leftover /Settings/DynamicEss/Mode=4 disabled the classic
-        scheduled charging on VenusOS 3.7x. Legacy config values
-        ("auto", "dynamic_ess") resolve to classic.
-        """
-        if isinstance(config, str):
-            configured = config
-        else:
-            configured = getattr(config, "control_backend", "classic")
-        if configured not in ("auto", "classic", "dynamic_ess"):
-            configured = "classic"
-        if configured == "dynamic_ess":
-            self.logger.log.info(
-                "control_backend=dynamic_ess is no longer available -- "
-                "using classic."
-            )
-        return "classic"
 
     def hub4_available(self):
         """
@@ -400,6 +630,8 @@ class Victron(ESSUnit):
         must be written at once.
         """
         if not topic_values:
+            return
+        if self._observation_blocked("publish batch"):
             return
         with MqttClient(self.mqtt_config) as mqtt:
             for topic, value in topic_values:
@@ -489,17 +721,9 @@ class Victron(ESSUnit):
             self.logger.log.error(f"Error decoding JSON: {e}")
             return None
 
-    def _set_scheduler(self):
-        duration = self._process_result(self.subsribers.get('Schedule', 'Duration'))
-        soc = self._process_result(self.subsribers.get('Schedule', 'Soc'))
-        if duration != 0 and soc != 0: return
-        if duration == 0:
-            self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Duration", 86340)
-
-        if soc == 0:
-            self._publish(f"/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Soc", 100)
-
     def _publish(self, topic, value, retain=False):
+        if self._observation_blocked("publish"):
+            return
         name = topic.split("/")[-1]
         data = {"value": value}
         with MqttClient(self.mqtt_config) as mqtt:

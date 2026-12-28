@@ -1,0 +1,17 @@
+# UI update-request watcher: executes an update only when the web
+# UI's update button has dropped data/state/update.requested.
+# Install together with seuss-update-request.timer (see its header).
+# Adapt WorkingDirectory to your installation path, then:
+#   sudo cp seuss-update-request.service seuss-update-request.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now seuss-update-request.timer
+# Cron equivalent (e.g. QNAP): */5 * * * * cd /pfad/zur/installation && ./scripts/seuss_update_watcher.sh
+[Unit]
+Description=SEUSS UI update request watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/seuss
+ExecStart=/bin/sh -c 'SEUSS_BRANCH=main ./scripts/seuss_update_watcher.sh main'

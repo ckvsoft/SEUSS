@@ -90,6 +90,13 @@ class ESSUnit:
     def set_charge(self, status):
         pass
 
+    def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
+                           shaving=False, shaving_cap_w=0.0):
+        pass
+
+    def set_hands_off(self):
+        pass
+
     def get_grid_meters(self):
         pass
 

@@ -36,12 +36,91 @@ import json
 import os, sys, glob
 import zipfile
 import threading
+import urllib.request
 import core.version as version
 
 from core.config import Config
 from core.logreader import LogReader
 from core.log import CustomLogger
+from core.gridtariff import GridTariff
 from spotmarket.abstract_classes.itemlist import Itemlist
+
+
+def _public_ws_port():
+    """Browser-visible WebSocket port of THIS instance.
+
+    Inside Docker the WebSocket server always listens on container
+    port 8765, but the browser needs the HOST port it is published
+    on -- which differs per instance when several SEUSS containers
+    share one host (prod + observation). hardcoding 8765 in the
+    views made a second instance silently fall back to whichever
+    instance owns host port 8765 and display ITS live data. Docker
+    Compose passes the published port in as SEUSS_PUBLIC_WS_PORT;
+    direct Venus/LAN installs leave it unset (8765, legacy)."""
+    try:
+        port = int(os.environ.get("SEUSS_PUBLIC_WS_PORT", "") or 8765)
+    except (TypeError, ValueError):
+        return 8765
+    return port if 1 <= port <= 65535 else 8765
+
+
+def _base_path():
+    """URL prefix when SEUSS sits behind a reverse proxy subpath.
+
+    Empty (default) = classic root deployment. Set SEUSS_BASE_PATH=/seuss
+    (compose passes it from .env) for a reverse-proxy subpath: routes
+    are then dual-mounted (root AND prefix, so plain LAN access keeps
+    working), template URLs and the same-port websocket candidate
+    carry the prefix, while the SEUSS_PUBLIC_WS_PORT direct-port
+    candidate keeps working for plain LAN access.
+    """
+    raw = (os.environ.get("SEUSS_BASE_PATH", "") or "").strip()
+    if raw in ("", "/"):
+        return ""
+    return "/" + raw.strip("/")
+
+
+_LATEST_VERSION_CACHE = {"at": 0.0, "value": None}
+
+
+def _version_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except Exception:
+        return (0,)
+
+
+def _latest_version(force=False):
+    """Neuste SEUSS-Version (dev-Branch auf GitHub), 10 min gecached.
+
+    Faellt bei Netzwerk-/Parse-Fehlern still auf den letzten bekannten
+    Wert (oder None) zurueck - die Statusseite darf dadurch nie
+    blockieren oder fehlerhaft werden. force=True umgeht den Cache
+    (frischer Check auf Knopfdruck).
+    """
+    now = time.time()
+    if not force and now - _LATEST_VERSION_CACHE["at"] < 600:
+        return _LATEST_VERSION_CACHE["value"]
+    try:
+        with urllib.request.urlopen(
+                "https://raw.githubusercontent.com/ckvsoft/SEUSS/dev/core/version.py",
+                timeout=5) as r:
+            text = r.read().decode("utf-8", "replace")
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+        if m:
+            _LATEST_VERSION_CACHE.update(at=now, value=m.group(1))
+            return m.group(1)
+    except Exception:
+        pass
+    _LATEST_VERSION_CACHE["at"] = now
+    return _LATEST_VERSION_CACHE["value"]
+
+
+def _update_available(force=False):
+    latest = _latest_version(force=force)
+    if not latest:
+        return False, None
+    return _version_tuple(latest) > _version_tuple(version.__version__), latest
 
 class SEUSSWeb:
     def __init__(self):
@@ -55,12 +134,26 @@ class SEUSSWeb:
         self.config = Config()
         self.logger = CustomLogger()
         self.market_items = Itemlist()
+        # Shadow tariff item list (comparison only, display ghost
+        # bars in the chart + /api/prices averages). Set by
+        # seusscore per market run; None = feature off.
+        self.shadow_market_items = None
         self.fee = ""
         # RAM-only mirror of the last control decision + battery state,
         # updated by seusscore every evaluation cycle. Deliberately NOT
         # persisted (see _publish_ess_state) so the /api/battery polling
         # endpoint costs zero SD writes.
         self._ess_state = {}
+        # Manual grid feed-in control (set by seusscore): callable
+        # watts -> status-dict, bridging into the SetpointKeeper.
+        self._feedin_control = None
+        # Live grid-demand tracker status (set by seusscore): callable
+        # -> tracker.get_status() dict. The ess-state snapshot only
+        # refreshes per evaluation cycle (5 min), which froze the
+        # running-quarter panel between cycles and made its jumps
+        # look wild; api_battery overlays these LIVE measured values
+        # (quarter average/elapsed/remaining, month peak) per request.
+        self._grid_demand_status_provider = None
         # RAM-only freeze of past hours' charge decisions (green/olive),
         # keyed by ISO-date -> {hour: color}. Without it the chart
         # re-paints HISTORY with the current marginal: hours that were
@@ -73,6 +166,8 @@ class SEUSSWeb:
         # history reflects reality, not a re-computation.
         self._hour_state_observations = {}
         self._log_seeded = False
+
+        self.base_path = _base_path()
 
         # Routen einrichten
         self.setup_routes()
@@ -91,20 +186,71 @@ class SEUSSWeb:
     def serve_static(self, filename):
         return static_file(filename, root=self.static_dir)
 
+    def _root_redirect(self):
+        redirect(self.base_path + '/')
+
+    def _instance_info(self):
+        """(label, mode, unit_id) identifying THIS SEUSS instance in
+        the UI: Venus system name when published (ess-state mirror),
+        else the short portal id; mode live/observation from the
+        deployment (env guard or ess_unit only_observation flags) --
+        the Venus itself cannot know the observer's intent."""
+        state = self._ess_state or {}
+        uid = state.get("ess_unit_id") or None
+        sysname = state.get("system_name") or None
+        units = []
+        try:
+            units = [u for u in (self.config.ess_units or [])
+                     if isinstance(u, dict) and u.get("enabled", True)]
+        except Exception:
+            units = []
+        if not uid and units:
+            live = [u for u in units if not u.get("only_observation")]
+            uid = (live or units)[0].get("unit_id")
+        if os.environ.get("SEUSS_OBSERVATION_ONLY") == "1":
+            obs = True
+        elif state.get("observation_only") is not None:
+            obs = bool(state.get("observation_only"))
+        else:
+            obs = bool(units) and all(
+                u.get("only_observation") for u in units)
+        if obs:
+            mode = "observation"
+        elif units or uid or state:
+            mode = "live"
+        else:
+            mode = "unknown"
+        identity = sysname or (
+            f"…{str(uid)[-4:]}" if uid else "SEUSS")
+        mode_label = {"live": "Live", "observation": "Observation"}.get(
+            mode, "SEUSS")
+        return f"{identity} · {mode_label}", mode, uid
+
     def setup_routes(self):
-        self.app.route('/', method='GET', callback=self.index)
-        self.app.route('/editor', method='GET', callback=self.editor)
-        self.app.route('/logview', method='GET', callback=self.logview)
-        self.app.route('/stats', method='GET', callback=self.stats)
-        self.app.route('/save_config', method='POST', callback=self.save_config_route)
-        self.app.route('/static/<filename:path>', method='GET', callback=self.serve_static)
-        self.app.route('/download_log', method='POST', callback=self.download_log)
-        self.app.route('/update_log', method='GET', callback=self.update_log)
-        self.app.route('/check_is_online', method='GET', callback=self.check_is_online)
-        self.app.route('/add_config_entry', method='POST', callback=self.add_config_entry)
-        self.app.route('/get_charts', method='GET', callback=self.get_charts)
-        self.app.route('/api/prices', method='GET', callback=self.api_prices)
-        self.app.route('/api/battery', method='GET', callback=self.api_battery)
+        # Dual-mount when a base path is set: the same routes exist
+        # under the prefix (reverse proxy) AND at the root (plain LAN
+        # access keeps working exactly as before -- http://host:5002/
+        # and /api/... stay valid, frontend URLs carry the prefix
+        # either way and resolve through the prefixed mount).
+        prefixes = [""] + ([self.base_path] if self.base_path else [])
+        for b in prefixes:
+            if b:
+                self.app.route(b, method='GET', callback=self._root_redirect)
+            self.app.route(b + '/', method='GET', callback=self.index)
+            self.app.route(b + '/editor', method='GET', callback=self.editor)
+            self.app.route(b + '/logview', method='GET', callback=self.logview)
+            self.app.route(b + '/stats', method='GET', callback=self.stats)
+            self.app.route(b + '/save_config', method='POST', callback=self.save_config_route)
+            self.app.route(b + '/static/<filename:path>', method='GET', callback=self.serve_static)
+            self.app.route(b + '/download_log', method='POST', callback=self.download_log)
+            self.app.route(b + '/update_log', method='GET', callback=self.update_log)
+            self.app.route(b + '/check_is_online', method='GET', callback=self.check_is_online)
+            self.app.route(b + '/add_config_entry', method='POST', callback=self.add_config_entry)
+            self.app.route(b + '/get_charts', method='GET', callback=self.get_charts)
+            self.app.route(b + '/api/prices', method='GET', callback=self.api_prices)
+            self.app.route(b + '/api/battery', method='GET', callback=self.api_battery)
+            self.app.route(b + '/api/feedin', method='POST', callback=self.api_feedin_set)
+        self.app.route(b + '/api/update', method='POST', callback=self.api_update_request)
 
     def add_config_entry(self):
         param_name = request.json.get('param_name')
@@ -138,6 +284,51 @@ class SEUSSWeb:
              if entry.get('name', '').lower() == self.market_items.current_market_name.lower()),
             ""
         )
+
+    def set_shadow_item_list(self, items):
+        """Shadow tariff items from seusscore (comparison only --
+        never used for control decisions, only chart ghost bars
+        and the /api/prices shadow averages)."""
+        self.shadow_market_items = items
+
+    def _shadow_hour_averages(self, target_date):
+        """{hour: avg ct/kWh} of the shadow tariff for target_date,
+        or {} when no shadow list / no data. Also returns the
+        shadow market display name (second tuple element)."""
+        items = getattr(self, "shadow_market_items", None)
+        if items is None:
+            return {}, None
+        try:
+            if not items.get_current_list():
+                return {}, None
+            q_prices = Itemlist.get_quarter_prices(
+                items.get_current_list(), target_date)
+            by_hour = {}
+            for (hour, _q), price in q_prices.items():
+                by_hour.setdefault(hour, []).append(price)
+            averages = {
+                h: sum(v) / len(v) for h, v in by_hour.items() if v}
+            name = (getattr(items, "current_market_name", None)
+                    or str(getattr(self.config, "shadow_market", "") or "")
+                    or None)
+            return averages, name
+        except Exception:
+            return {}, None
+
+    def set_feedin_control(self, fn):
+        """Called by seusscore at startup: registers the callable
+        (watts -> status dict) that guards and commands the manual
+        grid feed-in through the SetpointKeeper."""
+        if callable(fn):
+            self._feedin_control = fn
+
+    def set_grid_demand_status_provider(self, fn):
+        """Called by seusscore at startup: registers the callable
+        returning the LIVE GridDemandTracker status dict, so
+        api_battery can overlay the running quarter / month peak
+        fresh per request instead of the 5-minute cycle snapshot."""
+        if callable(fn):
+            self._grid_demand_status_provider = fn
 
     def set_ess_state(self, state):
         """Called by seusscore after every evaluation cycle. Keeps the
@@ -178,6 +369,99 @@ class SEUSSWeb:
                            self.config.charging_price_hard_cap)
         return self.config.charging_price_hard_cap
 
+    def api_feedin_set(self):
+        """
+        Manual grid overlay slider endpoint (POST; watts in the body as
+        JSON {"watts": 3000} or a form field "watts"). Slider protocol:
+        -1 (or any negative) = deactivated, 0 = grid-neutral hold
+        (setpoint held at 0 W), > 0 = feed that many watts into the
+        grid. The guards (price <= 0 for a feed-in, SOC floor for both)
+        live in the controller callback -- a refusal carries the reason.
+        """
+        response.content_type = 'application/json'
+        if self._feedin_control is None:
+            return json.dumps({
+                "status": "error",
+                "message": "feed-in control not available (no ESS unit yet)",
+            })
+        try:
+            try:
+                body = request.json or {}
+            except Exception:
+                body = {}
+            raw = body.get("watts", None)
+            if raw is None:
+                raw = request.forms.get("watts", 0)
+            result = self._feedin_control(raw)
+            if not isinstance(result, dict):
+                result = {"status": "error", "message": "unexpected result"}
+            return json.dumps(result)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+
+    def _update_request_path(self):
+        """Marker file the UI update button drops (see
+        api_update_request): in the state dir next to status.json
+        when SEUSS_STATUS_PATH is set (Docker), else data/state."""
+        status_path = os.environ.get('SEUSS_STATUS_PATH', '')
+        if status_path:
+            req_dir = os.path.dirname(os.path.abspath(status_path))
+        else:
+            req_dir = os.path.join(
+                self.main_script_directory, 'data', 'state')
+        return os.path.join(req_dir, 'update.requested')
+
+    def _update_requested(self):
+        """True while a UI update request is still pending pickup by
+        the host watcher (marker file present). Lets the status page
+        show the pending state persistently across reloads instead
+        of re-enabling the button every time."""
+        try:
+            return os.path.exists(self._update_request_path())
+        except Exception:
+            return False
+
+    def api_update_request(self):
+        """Update ueber die Weboberflaeche anfordern.
+
+        Die App selbst kann den Host nicht neu bauen (kein Docker im
+        Container) - sie schreibt nur eine Anforderungsdatei in den
+        State-Ordner. scripts/seuss_update_watcher.sh (5-Minuten-
+        Timer/Cron, Beispiele in extras/docker-autoupdate/) holt die
+        Datei ab, fuehrt das normale Update aus; das Update-Skript
+        loescht die Datei danach. Ohne installierten Watcher passiert
+        gar nichts -- wiederholtes Klicken schreibt nur dieselbe
+        Datei neu.
+        """
+        response.content_type = 'application/json'
+        _avail, _latest = _update_available(force=True)
+        if _latest is not None and not _avail:
+            # Already current -- possibly AHEAD of the fetched latest
+            # (dev build newer than the raw-GitHub value, e.g. CI bump
+            # not propagated yet). Report the running version as the
+            # latest known, never the older fetched one (the UI used
+            # to print "Bereits aktuell (0.8.233)" on a 0.8.234 build).
+            return json.dumps({
+                "status": "current",
+                "latest_version": version.__version__,
+                "detail": "Bereits aktuell (" + version.__version__ + ").",
+            })
+        try:
+            req_path = self._update_request_path()
+            os.makedirs(os.path.dirname(req_path), exist_ok=True)
+            with open(req_path, 'w', encoding='utf-8') as fh:
+                fh.write(datetime.now().isoformat() + "\n")
+            return json.dumps({
+                "status": "queued",
+                "detail": "Update auf dem Host angefordert - wird in "
+                          "Kuerze ausgefuehrt, die Seite ist dann kurz "
+                          "nicht erreichbar.",
+            })
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+
     def api_battery(self):
         """
         Machine-readable battery/decision snapshot for external
@@ -208,7 +492,32 @@ class SEUSSWeb:
                 "economic": None,
                 "timestamp": None,
             }
-        state["prices_url"] = "/api/prices"
+        # Live-measured demand values over the cycle snapshot: the
+        # tracker is fed continuously by the MQTT thread, so quarter
+        # average / elapsed / remaining / month peak are read fresh
+        # here. The cycle-owned fields (limits, caps, gate) stay as
+        # published by the last evaluation.
+        if self._grid_demand_status_provider is not None:
+            try:
+                _live_gd = self._grid_demand_status_provider()
+            except Exception:
+                _live_gd = None
+            if isinstance(_live_gd, dict) and _live_gd:
+                _gd = dict(state.get("grid_demand") or {})
+                _gd.update(_live_gd)
+                state["grid_demand"] = _gd
+        _ilabel, _imode, _iuid = self._instance_info()
+        state["instance_label"] = _ilabel
+        state["instance_mode"] = _imode
+        if _iuid and not state.get("ess_unit_id"):
+            state["ess_unit_id"] = _iuid
+        state["prices_url"] = self.base_path + "/api/prices"
+        response.set_header('Cache-Control', 'no-store')
+        _upd_avail, _latest = _update_available()
+        state["version"] = version.__version__
+        state["latest_version"] = _latest
+        state["update_available"] = bool(_upd_avail)
+        state["update_requested"] = self._update_requested()
         response.content_type = 'application/json'
         return json.dumps(state)
 
@@ -230,7 +539,8 @@ class SEUSSWeb:
             block_minutes=self.config.charging_block_minutes,
         )
         discharge_blocks = self.market_items.get_highest_discharging_blocks(
-            self.config.number_of_highest_prices_for_discharging,
+            (0 if getattr(self.config, "peak_shaving_only", False)
+             else self.config.number_of_highest_prices_for_discharging),
             block_minutes=self.config.discharging_block_minutes,
             exclude_blocks=charge_blocks,
             fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
@@ -322,10 +632,42 @@ class SEUSSWeb:
         current_price = self.market_items.get_current_price(convert=True)
         avg_today, avg_tomorrow = self.market_items.get_average_price_by_date(True)
 
+        # Shadow tariff (comparison only): unweighted daily averages
+        # + hourly curves of the inactive second tariff, so external
+        # displays can show "spot would have cost X vs your zone Y".
+        shadow_market_name = None
+        shadow_avg_today = shadow_avg_tomorrow = None
+        shadow_prices_today = shadow_prices_tomorrow = {}
+        _shadow_items = getattr(self, "shadow_market_items", None)
+        if _shadow_items is not None:
+            try:
+                if _shadow_items.get_current_list():
+                    shadow_market_name = (
+                        getattr(_shadow_items, "current_market_name", None)
+                        or str(getattr(self.config, "shadow_market", "") or "")
+                        or None)
+                    shadow_avg_today, shadow_avg_tomorrow = \
+                        _shadow_items.get_average_price_by_date(True)
+                    _s_today, _, _s_tomorrow, _ = \
+                        Itemlist.get_price_hour_lists(
+                            _shadow_items.get_current_list())
+                    shadow_prices_today = {
+                        str(h): v for h, v in sorted(_s_today.items())}
+                    shadow_prices_tomorrow = {
+                        str(h): v for h, v in sorted(_s_tomorrow.items())}
+            except Exception:
+                shadow_market_name = None
+                shadow_prices_today = shadow_prices_tomorrow = {}
+
         # Hourly price curves (dict hour -> avg cent) for the UI chart.
         data, _, next_data, _ = Itemlist.get_price_hour_lists(
             self.market_items.get_current_list()
         )
+
+        # SNAP/WiNAP discount windows per hour (list of 24; "" when the
+        # grid tariff is off). Lets external displays mark the zones.
+        zone_today = [z or "" for z in self._zone_hours(self._target_date(False))]
+        zone_tomorrow = [z or "" for z in self._zone_hours(self._target_date(True))]
 
         # Cheap-block detection: mirrored from core/conditions.py so the
         # API answer matches what SEUSS itself would decide right now.
@@ -340,7 +682,8 @@ class SEUSSWeb:
             charge_blocks = blocks
             in_charge_block = any(b.is_active_now() for b in blocks)
             discharge_blocks = self.market_items.get_highest_discharging_blocks(
-                getattr(self.config, "number_of_highest_prices_for_discharging", 0) or 0,
+                (0 if getattr(self.config, "peak_shaving_only", False)
+                 else getattr(self.config, "number_of_highest_prices_for_discharging", 0) or 0),
                 block_minutes=getattr(self.config, "discharging_block_minutes", 60) or 60,
                 exclude_blocks=charge_blocks,
                 fill_gaps=getattr(self.config, "fill_gaps_with_short_clusters", True),
@@ -355,14 +698,22 @@ class SEUSSWeb:
         #             purchase (economic: need already covered; cap:
         #             above hard cap) -- the LOG says "Abort charge",
         #             so the display must NOT claim green
+        #   orange -- charge-block hour vetoed AND the battery actually
+        #             discharged (fall-through) -- LIVE for the current
+        #             hour via the observed quarters, frozen for past
+        #             hours
         #   red    -- discharge block (expensive)
         #   gray   -- neutral / hold
         # in_cheap_block stays PRICE-based (household signal: cheap power
         # NOW -> flexible loads); the battery decision is charging_now.
+        self._ensure_log_seeded()
+        today_key = SEUSSWeb._target_date(False).isoformat()
         veto = self._charge_veto()
         colors_today = self._hour_colors(
             charge_blocks, discharge_blocks, tomorrow=False,
             hour_prices=data, veto=veto,
+            verdicts=self._projection_day(SEUSSWeb._target_date(False)),
+            observed=self._hour_state_observations.get(today_key),
         )
         colors_today = self._freeze_past_decisions(
             colors_today, self._target_date(False), veto, data)
@@ -374,6 +725,7 @@ class SEUSSWeb:
         colors_tomorrow = self._hour_colors(
             charge_blocks, discharge_blocks, tomorrow=True,
             hour_prices=next_data, veto=veto,
+            verdicts=self._projection_day(SEUSSWeb._target_date(True)),
         )
 
         strategy = getattr(self.config, "charging_strategy", "cap")
@@ -400,7 +752,17 @@ class SEUSSWeb:
             "prices_tomorrow": {str(h): v for h, v in sorted(next_data.items())},
             "colors_today": colors_today,
             "colors_tomorrow": colors_tomorrow,
+            "zone_today": zone_today,
+            "zone_tomorrow": zone_tomorrow,
             "market": getattr(self.market_items, "current_market_name", None),
+            # Shadow tariff (comparison only; None when off/no data).
+            # Averages are UNWEIGHTED daily means of hourly prices --
+            # a hint, not a bill simulation (no consumption weighting).
+            "shadow_market": shadow_market_name,
+            "shadow_avg_today": shadow_avg_today,
+            "shadow_avg_tomorrow": shadow_avg_tomorrow,
+            "shadow_prices_today": shadow_prices_today,
+            "shadow_prices_tomorrow": shadow_prices_tomorrow,
             "timestamp": datetime.now().astimezone().isoformat(),
         })
 
@@ -446,9 +808,27 @@ class SEUSSWeb:
 
         return veto
 
+    def _projection_day(self, target_date):
+        """
+        Per-quarter buy verdicts of the latest evaluation cycle's
+        economic projection for the given LOCAL date:
+        {"hour:quarter": buy_bool}. None when the projection is
+        missing (fresh boot, non-economic strategy, no stats) --
+        callers fall back to the live marginal veto.
+        """
+        try:
+            proj = (self._ess_state or {}).get("economic_projection")
+            if not isinstance(proj, dict):
+                return None
+            day = proj.get(target_date.isoformat())
+            return day if isinstance(day, dict) else None
+        except Exception:
+            return None
+
     @staticmethod
     def _hour_colors(charge_blocks, discharge_blocks, tomorrow=False,
-                     hour_prices=None, veto=None):
+                     hour_prices=None, veto=None, verdicts=None,
+                     observed=None):
         """
         Build a 24-element list of per-hour colors for the chart/API:
         "green" when the hour is part of a cheap charging block and the
@@ -457,10 +837,28 @@ class SEUSSWeb:
         must not claim green), "red" when it is part of a discharging
         block, otherwise "gray". Mirrors the slice-coloring in
         generate_chart_svg so the thermostat's bar display agrees with
-        the SEUSS web chart.
+        the SEUSS web chart. ORANGE marks a charge-block hour where the
+        battery actually DISCHARGED (discharge fall-through on a vetoed
+        charge window). It comes from TWO sources: `observed` (the
+        per-quarter evaluation states of TODAY -- this keeps the
+        CURRENT hour live: the freeze layer alone could only paint
+        orange AFTER the hour had passed, user report 2026-10-07) and,
+        for past hours without live observations, the freeze layer.
 
         veto: callable price_cent -> True when the active strategy
         would NOT buy this window (economic marginal rule / hard cap).
+        verdicts: {"hour:quarter": buy_bool} from the latest
+        evaluation cycle's economic PROJECTION (a per-quarter
+        simulation of the same math). Preferred over veto for future
+        hours: the live marginal is only valid for the CURRENT
+        quarter -- painted day-wide it vetoes every hour when the
+        pack covers the horizon now ("all olive", 2026-10-05).
+        observed: {hour: {quarter: "charging"|"discharging"|"idle"}}
+        for the SAME day (today only; None for tomorrow). It only ever
+        UPGRADES a charge hour (observed activity wins over the
+        projection); hours without a positive observation keep the
+        computed colour, so the start of a charge window does not
+        flicker olive before the first charging cycle.
         """
         target = SEUSSWeb._target_date(tomorrow)
         charge_quarters = SEUSSWeb._collect_quarter_keys(charge_blocks, target)
@@ -472,6 +870,27 @@ class SEUSSWeb:
             has_discharge = any((h, q) in discharge_quarters for q in range(4))
             if has_charge:
                 color = "green"
+                states = set((observed or {}).get(h, {}).values())
+                if "charging" in states:
+                    # Physical truth (any hour, live): it really charged.
+                    hours[str(h)] = "green"
+                    continue
+                if "discharging" in states:
+                    # Charge window vetoed + fall-through: the battery
+                    # actually served the loads -- orange, not the
+                    # olive "held" half-truth.
+                    hours[str(h)] = "orange"
+                    continue
+                if verdicts is not None:
+                    known = [verdicts.get("%d:%d" % (h, q))
+                             for q in range(4)]
+                    known = [v for v in known if v is not None]
+                    if known:
+                        # Any buying quarter -> the hour charges
+                        # (possibly only partially).
+                        color = "green" if any(known) else "olive"
+                        hours[str(h)] = color
+                        continue
                 if veto is not None and hour_prices is not None:
                     hour_cent = hour_prices.get(h, hour_prices.get(str(h)))
                     if veto(hour_cent):
@@ -488,8 +907,9 @@ class SEUSSWeb:
         Reconstruct today's per-hour charging truth from the SEUSS log
         (tmpfs -- zero extra disk writes). Seeds the observed states so
         past hours keep their TRUE colour across SEUSS restarts: every
-        cycle logs "charging is turned on/off", which maps exactly to
-        the green/olive display semantics.
+        cycle logs "charging/discharging is turned on/off", which maps
+        exactly to the green/olive/orange display semantics (charging /
+        held / fall-through discharge).
         """
         try:
             path = getattr(self.config, "log_file_path", None) or "/tmp/seuss.log"
@@ -497,6 +917,7 @@ class SEUSSWeb:
             day = datetime.now().strftime("%Y-%m-%d")
             obs = self._hour_state_observations.setdefault(day, {})
             charging = False
+            discharging = False
             state_known = False
             with open(path, "r", errors="replace") as fh:
                 for line in fh:
@@ -509,19 +930,28 @@ class SEUSSWeb:
                     quarter = int(m.group(3)) // 15
                     if re.search(r"(?<!dis)charging is turned on\.", line):
                         charging = True
+                        discharging = False
                         state_known = True
                     elif re.search(r"(?<!dis)charging is turned off\.", line):
                         charging = False
                         state_known = True
+                    elif re.search(r"discharging is turned on\.", line):
+                        discharging = True
+                        charging = False
+                        state_known = True
+                    elif re.search(r"discharging is turned off\.", line):
+                        discharging = False
+                        state_known = True
                     if state_known:
                         # Per-quarter record of the OBSERVED state --
-                        # charging AND not-charging quarters. Without
-                        # the not-charging records the gaps inherited
-                        # "the hour charged somehow" and rendered green
-                        # although nothing was charged there (e.g. the
-                        # rest of an hour after an abort at :25).
+                        # charging, DISCHARGING (fall-through truth,
+                        # painted orange) and not-charging quarters.
+                        # Same-second on/off line pairs overwrite per
+                        # quarter, the LAST line of a cycle wins.
                         obs.setdefault(hour, {})[quarter] = (
-                            "charging" if charging else "idle")
+                            "charging" if charging
+                            else "discharging" if discharging
+                            else "idle")
         except Exception:
             pass
 
@@ -535,14 +965,16 @@ class SEUSSWeb:
 
     def _freeze_past_decisions(self, colors, target_date, veto, hour_prices):
         """
-        Freeze each PAST hour's green/olive verdict from what SEUSS
-        actually DID (observed evaluation states), not from the current
-        veto math: an hour where charging was observed is green, a
-        charge-block hour without observed charging is olive. Hours
-        with no observations (e.g. SEUSS restarted mid-day) keep the
-        first-seen computed colour. The current and future hours stay
-        live (the veto may flip inside the hour). RAM-only; keeps the
-        last 3 days.
+        Freeze each PAST hour's green/olive/orange verdict from what
+        SEUSS actually DID (observed evaluation states), not from the
+        current veto math: an hour where charging was observed is
+        green; a charge-block hour where the battery actually
+        DISCHARGED (discharge fall-through on a vetoed charge window)
+        is orange; a charge-block hour without observed charging is
+        olive. Hours with no observations (e.g. SEUSS restarted
+        mid-day) keep the first-seen computed colour. The current and
+        future hours stay live (the veto may flip inside the hour).
+        RAM-only; keeps the last 3 days.
         """
         self._ensure_log_seeded()
         now_hour = datetime.now().hour
@@ -562,9 +994,16 @@ class SEUSSWeb:
             if hour >= now_hour or color not in ("green", "olive"):
                 continue
             if hour in observed:
-                # Physical truth: charging observed -> green, else olive.
-                frozen_colour = ("green" if "charging" in
-                                 observed[hour].values() else "olive")
+                # Physical truth: charging observed -> green, battery
+                # served the loads in a vetoed charge window (fall-
+                # through) -> orange, else olive (vetoed, held).
+                states = set(observed[hour].values())
+                if "charging" in states:
+                    frozen_colour = "green"
+                elif "discharging" in states:
+                    frozen_colour = "orange"
+                else:
+                    frozen_colour = "olive"
             elif hour in frozen:
                 frozen_colour = frozen[hour]
             elif verdict_ok and hour_prices is not None:
@@ -584,8 +1023,24 @@ class SEUSSWeb:
     def index(self):
         chart_svg, next_chart_svg, legend_svg = self.get_charts(False)
 
+        try:
+            feedin_max = int(float(getattr(
+                self.config, "feedin_max_w", 5000.0) or 5000.0))
+        except (TypeError, ValueError):
+            feedin_max = 5000
+
+        _upd_avail, _upd_latest = _update_available()
+        response.set_header('Cache-Control', 'no-store')
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
-                        version=version.__version__, root=self.view_path)
+                        version=version.__version__, root=self.view_path,
+                        public_ws_port=_public_ws_port(), base_path=self.base_path,
+                        update_available=_upd_avail, latest_version=_upd_latest,
+                        update_requested=self._update_requested(),
+                        update_button_label=("Update jetzt" if _upd_avail else "Nach Update suchen"),
+                        instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
+                        feedin_max=feedin_max,
+                        grid_tariff_enabled=bool(getattr(
+                            self.config, "grid_tariff_enabled", False)))
 
     def logview(self):
         reader = LogReader()
@@ -595,7 +1050,7 @@ class SEUSSWeb:
 
         log_content = reader.get_log_data_for_frontend(not hide_debug)
 
-        return template('logview', log_content=log_content, hide_debug=hide_debug)
+        return template('logview', log_content=log_content, hide_debug=hide_debug, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1])
 
     def stats(self):
         """
@@ -632,20 +1087,59 @@ class SEUSSWeb:
         loss_by_hour_today = _get_dict("powerconsumption", "loss_wh_by_hour_today")
         imbalance_by_hour_today = _get_dict("powerconsumption", "imbalance_wh_by_hour_today")
         costs_by_day = _get_dict("powerconsumption", "energy_costs_by_day")
+        shadow_costs_by_day = _get_dict(
+            "powerconsumption", "energy_costs_shadow_by_day")
+        # Today's per-hour cost dicts (for covered-hours comparison
+        # on the first shadow day, when the shadow feed started
+        # mid-day: active cost must then only count the hours that
+        # also have shadow data, never the full day).
+        shadow_costs_by_hour = _get_dict(
+            "powerconsumption", "energy_costs_shadow_by_hour")
+        costs_by_hour_today = _get_dict(
+            "powerconsumption", "energy_costs_by_hour")
+        # Retroactive FULL today-so-far shadow cost: both tariffs'
+        # hourly prices for today are known and the active per-hour
+        # costs are stored, so the shadow feed starting mid-day does
+        # not truncate today's comparison (user: "Gridkosten heute
+        # bis jetzt -- Schatten hätte gekostet bis jetzt?").
+        _shadow_today_full = None
+        try:
+            _shadow_items_rt = getattr(self, "shadow_market_items", None)
+            if _shadow_items_rt is not None \
+                    and _shadow_items_rt.get_current_list() \
+                    and costs_by_hour_today:
+                _act_today, _, _, _ = Itemlist.get_price_hour_lists(
+                    self.market_items.get_current_list())
+                _sh_today, _, _, _ = Itemlist.get_price_hour_lists(
+                    _shadow_items_rt.get_current_list())
+                _tot = 0.0
+                _seen = False
+                for _hs, _cost_c in costs_by_hour_today.items():
+                    _ap = _act_today.get(int(_hs)) \
+                        if str(_hs).lstrip("-").isdigit() else None
+                    _sp = _sh_today.get(int(_hs)) \
+                        if str(_hs).lstrip("-").isdigit() else None
+                    if _ap is not None and _sp is not None and float(_ap) > 0:
+                        _tot += (float(_cost_c or 0)) * (float(_sp) / float(_ap))
+                        _seen = True
+                if _seen:
+                    _shadow_today_full = _tot
+        except Exception:
+            _shadow_today_full = None
 
         # Skip-counter dict from the abort-condition tracking.
         skip_count_by_day = _get_dict("aborts", "skip_count_by_day")
         solar_skip_by_day = skip_count_by_day.get("solar_forecast") if isinstance(skip_count_by_day.get("solar_forecast"), dict) else {}
-        battery_skip_by_day = skip_count_by_day.get("battery_range") if isinstance(skip_count_by_day.get("battery_range"), dict) else {}
-        battery_overnext_skip_by_day = skip_count_by_day.get("battery_overnext") if isinstance(skip_count_by_day.get("battery_overnext"), dict) else {}
+        economic_skip_by_day = skip_count_by_day.get("economic") if isinstance(skip_count_by_day.get("economic"), dict) else {}
+        cheaper_cluster_skip_by_day = skip_count_by_day.get("cheaper_cluster_coming") if isinstance(skip_count_by_day.get("cheaper_cluster_coming"), dict) else {}
         battery_expensive_phase_skip_by_day = skip_count_by_day.get("battery_expensive_phase") if isinstance(skip_count_by_day.get("battery_expensive_phase"), dict) else {}
         soc_target_skip_by_day = skip_count_by_day.get("soc_target") if isinstance(skip_count_by_day.get("soc_target"), dict) else {}
         negative_price_skip_by_day = skip_count_by_day.get("negative_price_ahead") if isinstance(skip_count_by_day.get("negative_price_ahead"), dict) else {}
 
         # Lifetime skip totals.
         solar_skip_total = sm.get_data("aborts", "solar_forecast_total") or 0
-        battery_skip_total = sm.get_data("aborts", "battery_range_total") or 0
-        battery_overnext_skip_total = sm.get_data("aborts", "battery_overnext_total") or 0
+        economic_skip_total = sm.get_data("aborts", "economic_total") or 0
+        cheaper_cluster_skip_total = sm.get_data("aborts", "cheaper_cluster_coming_total") or 0
         battery_expensive_phase_skip_total = sm.get_data("aborts", "battery_expensive_phase_total") or 0
         soc_target_skip_total = sm.get_data("aborts", "soc_target_total") or 0
         negative_price_skip_total = sm.get_data("aborts", "negative_price_ahead_total") or 0
@@ -666,6 +1160,34 @@ class SEUSSWeb:
         today_iso = date.today().isoformat()
         yesterday_iso = (date.today() - timedelta(days=1)).isoformat()
 
+        def _covered_for_day(iso_date, shadow_v, active_v):
+            """Active cost over the shadow-covered part of a day
+            (today: covered hours only when the feed started
+            mid-day), or None without shadow data."""
+            if shadow_v is None:
+                return None
+            if iso_date == today_iso and _shadow_today_full is not None:
+                # Retrocomputed full day-so-far scope.
+                return active_v or 0
+            if iso_date == today_iso and shadow_costs_by_hour:
+                return sum(
+                    (costs_by_hour_today.get(h, 0) or 0)
+                    for h in shadow_costs_by_hour)
+            return active_v or 0
+
+        def _saved_for_day(iso_date, shadow_v, active_v):
+            """Saved-vs-shadow for one day (shadow - active), or
+            None without shadow data. For TODAY with a mid-day
+            shadow-feed start, the active side only counts the
+            hours that also have shadow data (covered hours) --
+            comparing a partial shadow day against the full active
+            day produced nonsense like -2.76 EUR (observed live
+            2026-12-28, shadow feed began ~14:50)."""
+            covered = _covered_for_day(iso_date, shadow_v, active_v)
+            if covered is None:
+                return None
+            return (shadow_v or 0) - covered
+
         def _row_for(iso_date):
             charge_wh = battery_charge_by_day.get(iso_date, 0) or 0
             discharge_wh = battery_discharge_by_day.get(iso_date, 0) or 0
@@ -682,6 +1204,23 @@ class SEUSSWeb:
                 rte = discharge_wh / charge_wh * 100.0
             else:
                 rte = -1
+            _shadow_v = shadow_costs_by_day.get(iso_date)
+            if iso_date == today_iso and _shadow_today_full is not None:
+                _shadow_v = _shadow_today_full
+            # Covered-cost field: None when the retro full-day scope
+            # already equals the full day (today) -- the tile then
+            # shows the plain full-range Grid Cost, no sub-line.
+            _covered_v = _covered_for_day(
+                iso_date, _shadow_v,
+                costs_by_day.get(iso_date, 0) or 0)
+            if iso_date == today_iso and _shadow_today_full is not None:
+                _covered_v = None
+            # Full-scope flag: this day is completely shadow-covered
+            # (sealed day with shadow data, or today via retro).
+            _shadow_full = (
+                _shadow_v is not None
+                and (iso_date != today_iso
+                     or _shadow_today_full is not None))
             return {
                 "iso": iso_date,
                 "consumption_wh": consumption_by_day.get(iso_date, 0),
@@ -692,13 +1231,22 @@ class SEUSSWeb:
                 "battery_charge_wh": charge_wh,
                 "battery_discharge_wh": discharge_wh,
                 "cost_eur": costs_by_day.get(iso_date, 0),
+                # Shadow-tariff twin of cost_eur (same imports at
+                # shadow prices; None = no shadow data that day).
+                # saved = shadow - active: positive = active cheaper.
+                "shadow_cost_eur": _shadow_v,
+                "saved_vs_shadow_eur": _saved_for_day(
+                    iso_date, _shadow_v,
+                    costs_by_day.get(iso_date, 0) or 0),
+                "covered_cost_eur": _covered_v,
+                "shadow_full": _shadow_full,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
                 "imbalance_wh": imbalance_by_day.get(iso_date, 0) or 0,
                 "solar_skips": int(solar_skip_by_day.get(iso_date, 0)),
-                "battery_skips": int(battery_skip_by_day.get(iso_date, 0)),
-                "battery_overnext_skips": int(battery_overnext_skip_by_day.get(iso_date, 0)),
+                "economic_skips": int(economic_skip_by_day.get(iso_date, 0)),
+                "cheaper_cluster_skips": int(cheaper_cluster_skip_by_day.get(iso_date, 0)),
                 "battery_expensive_phase_skips": int(battery_expensive_phase_skip_by_day.get(iso_date, 0)),
                 "soc_target_skips": int(soc_target_skip_by_day.get(iso_date, 0)),
                 "negative_price_skips": int(negative_price_skip_by_day.get(iso_date, 0)),
@@ -731,12 +1279,12 @@ class SEUSSWeb:
                 (v or 0) for k, v in (solar_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
-            battery_skips = sum(
-                (v or 0) for k, v in (battery_skip_by_day or {}).items()
+            economic_skips = sum(
+                (v or 0) for k, v in (economic_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
-            battery_overnext_skips = sum(
-                (v or 0) for k, v in (battery_overnext_skip_by_day or {}).items()
+            cheaper_cluster_skips = sum(
+                (v or 0) for k, v in (cheaper_cluster_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
             battery_expensive_phase_skips = sum(
@@ -751,6 +1299,57 @@ class SEUSSWeb:
                 (v or 0) for k, v in (negative_price_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
+            _shadow_keys = [
+                k for k in (shadow_costs_by_day or {})
+                if isinstance(k, str) and start_iso <= k <= end_iso]
+            if _shadow_today_full is not None \
+                    and start_iso <= today_iso <= end_iso \
+                    and today_iso not in _shadow_keys:
+                _shadow_keys = _shadow_keys + [today_iso]
+            _cost_sum = _sum_range(costs_by_day, start_iso, end_iso)
+            _shadow_sum = None
+            if _shadow_keys:
+                _shadow_sum = sum(
+                    (shadow_costs_by_day.get(k, 0) or 0)
+                    for k in _shadow_keys if k != today_iso)
+                if today_iso in _shadow_keys:
+                    _shadow_sum += (
+                        _shadow_today_full
+                        if _shadow_today_full is not None
+                        else (shadow_costs_by_day.get(today_iso, 0) or 0))
+            # Saved compares like with like: active cost only over
+            # shadow-covered days (today: covered hours only, see
+            # _saved_for_day) -- never full-range active vs partial
+            # shadow sums.
+            _saved_sum = None
+            _covered_cost = None
+            if _shadow_sum is not None:
+                _covered_active = sum(
+                    (costs_by_day.get(k, 0) or 0)
+                    for k in _shadow_keys if k != today_iso)
+                if today_iso in _shadow_keys:
+                    if _shadow_today_full is not None:
+                        # Retrocomputed full day-so-far scope.
+                        _covered_active += (
+                            costs_by_day.get(today_iso, 0) or 0)
+                    elif shadow_costs_by_hour:
+                        _covered_active += sum(
+                            (costs_by_hour_today.get(h, 0) or 0)
+                            for h in shadow_costs_by_hour)
+                    else:
+                        _covered_active += (
+                            costs_by_day.get(today_iso, 0) or 0)
+                _saved_sum = _shadow_sum - _covered_active
+                _covered_cost = _covered_active
+            # Full-scope flag for the range: every day with active
+            # cost data in range also has shadow data (today counts
+            # via the retro computation).
+            _shadow_full_range = bool(_shadow_keys) and all(
+                (k in shadow_costs_by_day
+                 or (k == today_iso and _shadow_today_full is not None))
+                for k in (costs_by_day or {})
+                if isinstance(k, str) and start_iso <= k <= end_iso
+                and (costs_by_day.get(k) or 0))
             return {
                 "iso": f"{start_iso} \u2192 {end_iso}",
                 "consumption_wh": _sum_range(consumption_by_day, start_iso, end_iso),
@@ -760,14 +1359,18 @@ class SEUSSWeb:
                 "pv_est_wh": _sum_range(pv_est_by_day, start_iso, end_iso),
                 "battery_charge_wh": charge_wh,
                 "battery_discharge_wh": discharge_wh,
-                "cost_eur": _sum_range(costs_by_day, start_iso, end_iso),
+                "cost_eur": _cost_sum,
+                "shadow_cost_eur": _shadow_sum,
+                "saved_vs_shadow_eur": _saved_sum,
+                "covered_cost_eur": _covered_cost,
+                "shadow_full": _shadow_full_range,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),
                 "imbalance_wh": _sum_range(imbalance_by_day, start_iso, end_iso),
                 "solar_skips": int(solar_skips),
-                "battery_skips": int(battery_skips),
-                "battery_overnext_skips": int(battery_overnext_skips),
+                "economic_skips": int(economic_skips),
+                "cheaper_cluster_skips": int(cheaper_cluster_skips),
                 "battery_expensive_phase_skips": int(battery_expensive_phase_skips),
                 "soc_target_skips": int(soc_target_skips),
                 "negative_price_skips": int(negative_price_skips),
@@ -852,6 +1455,23 @@ class SEUSSWeb:
                 history_days[-1]["pv_est_wh"] = round(float(_est_today_live), 2)
         except Exception:
             pass
+        # Reference day the charge bridge check / discharge reserve use
+        # (worst of the recent days), so the page shows what the control
+        # actually budgets with.
+        consumption_reference = None
+        try:
+            from core.conditions import Conditions
+            ref_profile, ref_day, ref_total = (
+                Conditions.reference_consumption_day(hourly_by_day))
+            if ref_profile is not None:
+                consumption_reference = {
+                    "day": ref_day,
+                    "wh": round(ref_total, 1),
+                    "hourly": [round(float(v or 0), 1) for v in ref_profile],
+                }
+        except Exception as e:
+            self.logger.log.debug(f"consumption reference unavailable: {e}")
+
         intraday_svg = self._render_intraday_svg(hourly_today, hourly_yesterday)
         history_svg = self._render_history_svg(history_days)
         # Solar forecast vs. actual chart -- one line for the morning
@@ -882,6 +1502,24 @@ class SEUSSWeb:
         forecast_hourly_today = forecast_hourly_by_day.get(today_iso) or [0] * 24
         if not isinstance(forecast_hourly_today, list) or len(forecast_hourly_today) != 24:
             forecast_hourly_today = [0] * 24
+
+        # Display-only smoothing of the frozen forecast curve: the
+        # per-hour cloud-cover factors make it jump hour to hour.
+        # 3-point moving average, rescaled to the original daily
+        # total so the chart neither gains nor loses energy. Stored
+        # forecast values and all control calculations are untouched.
+        if any(forecast_hourly_today):
+            _orig_total = sum(forecast_hourly_today)
+            _smoothed = []
+            for _i in range(24):
+                _lo = max(0, _i - 1)
+                _hi = min(23, _i + 1)
+                _smoothed.append(
+                    sum(forecast_hourly_today[_lo:_hi + 1]) / (_hi - _lo + 1))
+            _sm_total = sum(_smoothed)
+            if _sm_total > 0:
+                _f = _orig_total / _sm_total
+                forecast_hourly_today = [v * _f for v in _smoothed]
 
         pv_hour_today_dict = sm.get_data(
             "powerconsumption", "pv_wh_by_hour_today"
@@ -938,6 +1576,28 @@ class SEUSSWeb:
             forecast_hourly_today, actual_hourly_today
         , est_hourly_today)
 
+        # Grid-demand snapshot for the peak section: live quarter /
+        # gate state from the ess-state mirror, persisted month peak
+        # from StatsManager as fallback.
+        grid_demand_stats = {}
+        try:
+            grid_demand_stats = dict(
+                (self._ess_state or {}).get("grid_demand") or {})
+        except Exception:
+            grid_demand_stats = {}
+        if not grid_demand_stats:
+            try:
+                _mk = sm.get_data("griddemand", "month_key")
+                grid_demand_stats = {
+                    "month_peak_w": float(
+                        sm.get_data("griddemand", "month_peak_w") or 0.0),
+                    "month_key": (f"{int(_mk)//100:04d}-{int(_mk)%100:02d}"
+                                  if isinstance(_mk, (int, float))
+                                  and not isinstance(_mk, bool) else None),
+                }
+            except Exception:
+                grid_demand_stats = {}
+
         stats_data = {
             "today": _row_for(today_iso),
             "yesterday": _row_for(yesterday_iso),
@@ -949,13 +1609,18 @@ class SEUSSWeb:
                 if isinstance(k, str) and k != today_iso
             ]),
             "battery_capacity_wh": battery_capacity_wh,
+            "shadow_first_date": (
+                min((k for k in shadow_costs_by_day
+                     if isinstance(k, str)), default=None)),
             "solar_skip_total": int(solar_skip_total),
-            "battery_skip_total": int(battery_skip_total),
-            "battery_overnext_skip_total": int(battery_overnext_skip_total),
+            "economic_skip_total": int(economic_skip_total),
+            "cheaper_cluster_skip_total": int(cheaper_cluster_skip_total),
             "battery_expensive_phase_skip_total": int(battery_expensive_phase_skip_total),
             "soc_target_skip_total": int(soc_target_skip_total),
             "negative_price_skip_total": int(negative_price_skip_total),
+            "grid_demand": grid_demand_stats,
             "intraday_svg": intraday_svg,
+            "consumption_reference": consumption_reference,
             "history_svg": history_svg,
             "solar_history_svg": solar_history_svg,
             "today_solar_svg": today_solar_svg,
@@ -1078,8 +1743,9 @@ class SEUSSWeb:
             })(),
         }
 
-        return template('stats', stats=stats_data,
-                        version=version.__version__, root=self.view_path)
+        return template('stats', stats=stats_data, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
+                        version=version.__version__, root=self.view_path,
+                        public_ws_port=_public_ws_port())
 
     # ------------------------------------------------------------------
     # SVG chart helpers for the stats page. Server-side rendering keeps
@@ -1811,11 +2477,11 @@ class SEUSSWeb:
         files = os.listdir(str(directory_path))
         logfiles = [file for file in files if file.startswith(file_name)]
 
-        # Pfad zum temporären ZIP-Archiv
+        # Path of the temporary ZIP archive
         zip_file_name = 'logfiles_' + str(int(datetime.now().timestamp() / 1000)) + '.zip'
         zip_file_path = os.path.join(directory_path, zip_file_name)
 
-        # ZIP-Archiv erstellen und Dateien hinzufügen
+        # Create the ZIP archive and add the files
         with zipfile.ZipFile(zip_file_path, 'w') as zip_file:
             for file in logfiles:
                 file_path = os.path.join(directory_path, file)
@@ -1825,6 +2491,41 @@ class SEUSSWeb:
         response.headers['Content-Type'] = 'application/zip'
         response.headers['Content-Disposition'] = f'attachment; {zip_file_name}'
         return static_file(zip_file_name, root=directory_path, download=True)
+
+    # Demand-limiter SOC boundaries: neither may ever sit below
+    # the Venus ESS minimum (known live from the ess-state mirror).
+    # The runtime already folds config+Venus together, but a value
+    # below Venus entered in the editor would be silently dead --
+    # so the setting itself is raised to the Venus minimum on save
+    # and the editor shows a hint with the current Venus value.
+    GRID_SOC_BOUNDARY_KEYS = (
+        "grid_demand_peak_shaving_min_soc_percent",
+        "grid_demand_peak_soft_shaving_min_soc_percent")
+
+    def _venus_min_soc_percent(self):
+        try:
+            value = float((self._ess_state or {}).get("min_soc_percent"))
+        except (TypeError, ValueError):
+            return None
+        return value if 0.0 <= value <= 100.0 else None
+
+    def _clamp_grid_soc_boundaries(self, config):
+        venus_min = self._venus_min_soc_percent()
+        if venus_min is None or not isinstance(config, dict):
+            return config
+        for key in self.GRID_SOC_BOUNDARY_KEYS:
+            try:
+                value = float(config.get(key))
+            except (TypeError, ValueError):
+                continue
+            if value < venus_min:
+                config[key] = venus_min
+                self.logger.log.warning(
+                    f"grid SOC boundary {key}={value} is below the "
+                    f"Venus minimum {venus_min} % -- raised to "
+                    f"{venus_min} % (a boundary below the Venus "
+                    f"minimum can never take effect).")
+        return config
 
     def editor(self):
         tooltips = {}
@@ -1840,6 +2541,7 @@ class SEUSSWeb:
             "awattar": "aWATTar",
             "entsoe": "ENTSO-e",
             "tibber": "Tibber",
+            "zonetariff": "ZoneTariff (fixed zones)",
             "openmeteo": "Open-Meteo",
             "solcast": "Solcast",
         }
@@ -1869,8 +2571,9 @@ class SEUSSWeb:
             config['ess_unit'][0]['unit_id'] = Config.find_venus_unique_id()
         config = Utils.decode_passwords_from_base64(config)
         json_object = json.dumps(config, indent=2)
-        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names,
+        return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         economic_mode=economic_mode,
+                        venus_min_soc_percent=self._venus_min_soc_percent(),
                         root=self.view_path)
 
     def check_is_online(self):
@@ -1880,7 +2583,12 @@ class SEUSSWeb:
     # per-IP lists per README and must not be coerced to int/float by
     # the numeric conversion below (a bare "8" used to become int 8 and
     # then crashed every caller of .strip()).
-    STRING_FIELDS = {"ips", "lowest_prices_per_ip", "block_minutes_per_ip"}
+    STRING_FIELDS = {"ips", "lowest_prices_per_ip", "block_minutes_per_ip",
+                     # Time-of-use zone specs: "06:00-22:00=31.0" would
+                     # never parse as a number, but keep them explicitly
+                     # string-typed so a future spec change can't turn
+                     # them into floats.
+                     "zones_summer", "zones_winter"}
 
     def save_config_route(self):
         # Laden der aktuellen Konfiguration
@@ -1888,7 +2596,7 @@ class SEUSSWeb:
 
         # Iteration durch Formulardaten
         for key, value in request.forms.items():
-            # Unterteilung des Schlüssels, um Sektion, Namen und Feld zu extrahieren
+            # Split the key to extract section, name and field
             split_key = key.split(':')
             if len(split_key) == 2:
                 section = split_key[0]
@@ -1918,7 +2626,7 @@ class SEUSSWeb:
                 # Check if the name exists in the section
                 entry = next((e for e in new_config[section] if e['name'] == name), None)
                 if entry is None:
-                    # Neuen Eintrag hinzufügen, falls nicht vorhanden
+                    # Add the new entry if missing
                     entry = {'name': name}
                     new_config[section].append(entry)
 
@@ -1942,12 +2650,17 @@ class SEUSSWeb:
                 else:
                     self.logger.log.debug(f"Invalid key format - {key}")
 
+        # Never below the Venus minimum: raise the demand-limiter
+        # SOC boundaries on save (with a warning log line); the
+        # editor shows the current Venus value as a hint.
+        self._clamp_grid_soc_boundaries(new_config)
+
         self.logger.log.debug(new_config)
 
         delay_seconds = 1
         threading.Timer(delay_seconds, self.save_config, args=(new_config,)).start()
 
-        # Zurück zur Indexseite
+        # Back to the index page
         return new_config
 
     def generate_chart_svg(self, data, charge_blocks, discharge_blocks,
@@ -1983,6 +2696,9 @@ class SEUSSWeb:
             f'xmlns="http://www.w3.org/2000/svg" '
             f'style="border: 1px solid #ccc; margin: 25px;">'
         )
+
+        # SNAP/WiNAP overlay is drawn AFTER the bars (on top of them) --
+        # see the end of this method.
 
         # Average price line (magenta)
         average_price_today, average_price_tomorrow = (
@@ -2047,15 +2763,41 @@ class SEUSSWeb:
         # child -- browsers render this as a hover tooltip showing the
         # individual quarter prices, so the user can see what's behind
         # the hourly average.
-        slice_width = (width - 3) / 4.0  # leave 3px gap between hour groups
-        # SOC-Ziel-Stopp: Ist er im aktuellen Zyklus aktiv (Charge
-        # Condition "SOC target reached"), streicht SEUSS die restlichen
-        # geplanten Lade-Viertel des Tages -- die Chart darf sie nicht
-        # als Gruen weiterzeigen (beobachtet 2026-10-04: 15 Uhr gruen
-        # gemalt, obwohl der Ziel-Stopp das Laden beendet hatte).
+        # Shadow tariff (comparison only): hourly averages drawn as
+        # slim SOLID companion bars directly right of each main bar
+        # (first version as dashed ghost outlines behind the bars
+        # looked like thin spaghetti -- solid fills read clearly):
+        # companion taller than the main bar = spot dearer that
+        # hour, shorter = spot cheaper. While a shadow is active
+        # the main bar shrinks to 26px to make room for its slim
+        # (7px) companion -- wider companions crowd the price label.
+        shadow_hour_avg, shadow_name = self._shadow_hour_averages(
+            target_date)
+        # Shadow daily average line (blue, like the primary's magenta
+        # average): mean of this chart day's shadow hourly averages.
+        if shadow_hour_avg:
+            _shadow_avg = (
+                sum(shadow_hour_avg.values()) / len(shadow_hour_avg))
+            _sy_avg = baseline_y - (_shadow_avg + 1) * factor
+            svg += (
+                f'<line x1="0" y1="{_sy_avg}" x2="{width * 24}" '
+                f'y2="{_sy_avg}" stroke="#4da3ff" stroke-width="2"/>'
+            )
+        main_bar_w = (width - 3) if not shadow_hour_avg else 26
+        slice_width = main_bar_w / 4.0  # leave 3px gap between hour groups
+        # SOC-target stop: when active this cycle (charge condition
+        # "SOC target reached"), SEUSS cancels the day's remaining
+        # planned charging quarters -- the chart must not keep showing
+        # them green (observed 2026-10-04: 15:00 painted green although
+        # the target stop had ended charging).
         _charge_condition = str((self._ess_state or {}).get(
             "charge_condition") or "")
         soc_stop = "SOC target" in _charge_condition
+        # Hoisted per render (was rebuilt per quarter): the live
+        # veto callable AND the per-quarter projection of the latest
+        # evaluation cycle.
+        veto_fn = self._charge_veto()
+        proj_day = self._projection_day(target_date)
         for hour in range(24):
             price = data.get(hour)
             # If hourly aggregation lost this hour but per-quarter prices
@@ -2078,6 +2820,21 @@ class SEUSSWeb:
             else:
                 height = factor
                 y = baseline_y - height
+
+            # Shadow companion bar for this hour: slim solid light-
+            # blue bar right beside the main bar (fully visible over
+            # its whole height -- height comparison at a glance).
+            shadow_svg = ""
+            if hour in shadow_hour_avg:
+                _sp = shadow_hour_avg[hour]
+                _sh = (abs(_sp) + 1) * factor
+                _sy = baseline_y - _sh if _sp >= 0 else baseline_y
+                shadow_svg = (
+                    f'<rect x="{hour * width + main_bar_w + 2}" y="{_sy}" '
+                    f'width="7" height="{_sh}" '
+                    f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
+                    f'stroke-width="1"/>'
+                )
 
             # Track slice colors so we can pick a "dominant" colour for
             # the hour as a whole. The price label is rendered in that
@@ -2114,11 +2871,28 @@ class SEUSSWeb:
                     # "Abort charge". Past hours keep their frozen
                     # observed truth; future hours (both days) carry the
                     # live veto projection.
-                    base_veto = self._charge_veto()(q_price)
+                    base_veto = veto_fn(q_price)
+                    # FUTURE quarters: prefer the per-quarter
+                    # projection (a chronological simulation of the
+                    # same math). The live marginal is only valid for
+                    # the CURRENT quarter -- painted day-wide it
+                    # vetoes EVERY hour when the pack covers the
+                    # horizon now ("all olive", 2026-10-05: marginal
+                    # 0.00 over a 90% pack). Observed and frozen PAST
+                    # truth below still overrides for past hours.
+                    if proj_day is not None:
+                        proj_buy = proj_day.get("%d:%d" % (hour, q))
+                        if proj_buy is not None:
+                            base_veto = not proj_buy
                     observed_day = self._hour_state_observations.get(
                         target_date.isoformat(), {})
                     hour_obs = observed_day.get(hour) if not tomorrow else None
                     strategy_veto = base_veto
+                    # Orange truth: this charge quarter was vetoed but
+                    # the discharge fall-through let the battery SERVE
+                    # the loads (discharge_fallthrough_on_charge_veto).
+                    discharged = False
+                    q_state = None
                     if tomorrow:
                         pass  # same live veto projection as today
                     elif hour_obs is not None and hour <= current_hour:
@@ -2128,6 +2902,7 @@ class SEUSSWeb:
                         q_state = hour_obs.get(q)
                         if q_state is not None:
                             strategy_veto = q_state != "charging"
+                            discharged = q_state == "discharging"
                         else:
                             # No record for THIS quarter: never inherit
                             # "the hour charged somehow" -- that used to
@@ -2136,7 +2911,9 @@ class SEUSSWeb:
                             # Fall back to the computed veto instead.
                             strategy_veto = base_veto or soc_stop
                     elif hour < current_hour and hour in frozen_day:
-                        strategy_veto = frozen_day[hour] == "olive"
+                        # Frozen truth may be orange (vetoed + drained).
+                        strategy_veto = frozen_day[hour] in ("olive", "orange")
+                        discharged = frozen_day[hour] == "orange"
                     else:
                         strategy_veto = base_veto or soc_stop
                         if (not tomorrow and hour < current_hour and in_charge
@@ -2146,6 +2923,15 @@ class SEUSSWeb:
 
                     if (in_charge or below_limit) and below_cap and not strategy_veto:
                         slice_color = self._green_color(hour, current_hour, tomorrow)
+                    elif in_charge and discharged:
+                        # Charge window vetoed + fall-through: the
+                        # battery actually DISCHARGED here (FREE self-
+                        # consumption, observed state "discharging").
+                        # Orange, not olive -- olive reads as "held",
+                        # which was a half-truth for these hours
+                        # (2026-10-06: 02:00/04:00 charge blocks
+                        # drained ~1 kWh each while painted olive).
+                        slice_color = self._orange_color(hour, current_hour, tomorrow)
                     elif in_charge and (not below_cap or strategy_veto):
                         # Algorithm picked this quarter for charging, but
                         # the strategy refuses it (above hard cap, or the
@@ -2178,7 +2964,7 @@ class SEUSSWeb:
             # Hour-bar outline (drawn over the 4 slices)
             outline_svg = (
                 f'<rect x="{hour * width}" y="{y}" '
-                f'width="{width - 3}" height="{height}" '
+                f'width="{main_bar_w}" height="{height}" '
                 f'fill="none" stroke="#000" stroke-width="1"/>'
             )
 
@@ -2196,6 +2982,15 @@ class SEUSSWeb:
                     label = f"{qprice:.2f}"
                 tooltip_parts.append(f"{hour:02d}:{q*15:02d} = {label}")
             tooltip_text = " | ".join(tooltip_parts) + " ct/kWh"
+            if hour in shadow_hour_avg:
+                _sp = shadow_hour_avg[hour]
+                if price is not None:
+                    tooltip_text += (
+                        f" || Shadow ({shadow_name}): {_sp:.2f} ct/kWh"
+                        f" (delta {_sp - price:+.2f})")
+                else:
+                    tooltip_text += (
+                        f" || Shadow ({shadow_name}): {_sp:.2f} ct/kWh")
             # XML-escape the tooltip just in case (no expected entities,
             # but better safe).
             tooltip_text = (tooltip_text
@@ -2206,7 +3001,7 @@ class SEUSSWeb:
             # Wrap slices + outline in a group with a title for hover.
             svg += (
                 f'<g><title>{tooltip_text}</title>'
-                f'{slice_svg}{outline_svg}</g>'
+                f'{shadow_svg}{slice_svg}{outline_svg}</g>'
             )
 
             # Hour label at baseline. Uses CSS class "chart-text" so the
@@ -2262,8 +3057,9 @@ class SEUSSWeb:
                 # Tall positive bar: label inside near the top. Use chart-text so
                 # the colour matches the theme (visible on both modes).
                 svg += (
-                    f'<text x="{hour * width + 15}" y="15" '
+                    f'<text x="{hour * width + main_bar_w / 2}" y="15" '
                     f'text-anchor="middle" font-size="10" '
+                    f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                     f'class="chart-text">{label_price}</text>'
                 )
             else:
@@ -2278,16 +3074,21 @@ class SEUSSWeb:
                 # deep ones.
                 if use_theme_text:
                     svg += (
-                        f'<text x="{hour * width + 15}" y="{y - 5}" '
+                        f'<text x="{hour * width + main_bar_w / 2}" y="{y - 5}" '
                         f'text-anchor="middle" font-size="10" '
+                        f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                         f'class="chart-text">{label_price}</text>'
                     )
                 else:
                     svg += (
-                        f'<text x="{hour * width + 15}" y="{y - 5}" '
+                        f'<text x="{hour * width + main_bar_w / 2}" y="{y - 5}" '
                         f'text-anchor="middle" font-size="10" '
+                        f'style="paint-order:stroke;stroke:rgba(0,0,0,0.35);stroke-width:3;stroke-linejoin:round" '
                         f'fill="{dominant_color}">{label_price}</text>'
                     )
+
+        # SNAP/WiNAP overlay drawn ON TOP of the bars (see the helper).
+        svg += self._zone_overlay_svg(target_date, width, baseline_y)
 
         # Hard-cap line (blue). In the "economic" strategy this is the
         # outlier ceiling -- the real decision threshold (marginal
@@ -2302,13 +3103,34 @@ class SEUSSWeb:
             f'stroke="blue" stroke-width="2"/>'
         )
 
-        if self.fee:
+        formula_parts = [p.strip() for p in (self.fee or "").split("+") if p.strip()]
+        grid_enabled = bool(getattr(self.config, "grid_tariff_enabled", False))
+        try:
+            grid_ct = float(getattr(self.config, "grid_work_price_ct", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            grid_ct = 0.0
+        try:
+            vat = float(getattr(self.config, "vat_percent", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            vat = 0.0
+        # Only show the grid fee separately when it is actually auto-added
+        # (i.e. not already placed via the {grid_fee} token in the fee).
+        grid_auto = grid_enabled and grid_ct > 0 and "{grid_fee}" not in (self.fee or "")
+        if formula_parts or grid_auto or vat > 0:
+            if grid_auto:
+                formula_parts.append(f"grid fee {grid_ct:g} (SNAP/WiNAP discounted)")
+            formula = " + ".join(formula_parts) or "0"
+            if vat > 0:
+                tax_note = "Prices INCLUDE tax and fees."
+                formula_expr = f"(Base price + {formula}) x {1 + vat / 100:.2f}"
+            else:
+                tax_note = "Prices exclude tax and include fees."
+                formula_expr = f"Base price + {formula}"
             x_center = width * 12
             svg += (
                 f'<text x="{x_center}" y="{svg_height - 15}" '
                 f'text-anchor="middle" font-size="12" fill="yellow">'
-                f'"Prices exclude tax and include fees. Formula: '
-                f'Final price = Base price + {self.fee}"</text>'
+                f'"{tax_note} Formula: Final price = {formula_expr}"</text>'
             )
 
         svg += "</svg>"
@@ -2331,6 +3153,72 @@ class SEUSSWeb:
         if tomorrow:
             d = d + timedelta(days=1)
         return d
+
+    def _zone_hours(self, target_date):
+        """
+        Per-hour SNAP/WiNAP window for a local date: a list of 24
+        entries, each None (no discount), "snap" or "winap". Gated on
+        the grid-tariff master switch -- with the feature off there is
+        no overlay and no zone info anywhere.
+        """
+        if not bool(getattr(self.config, "grid_tariff_enabled", False)):
+            return [None] * 24
+        snap = bool(getattr(self.config, "grid_zone_snap_enabled", True))
+        winap = bool(getattr(self.config, "grid_zone_winap_enabled", True))
+        from datetime import time as _time
+        out = []
+        for hour in range(24):
+            d = datetime.combine(target_date, _time(hour=hour))
+            if GridTariff.zone_active(d, snap_enabled=snap,
+                                      winap_enabled=winap):
+                out.append("winap" if d.month in GridTariff.WINTER_MONTHS
+                           else "snap")
+            else:
+                out.append(None)
+        return out
+
+    def _zone_overlay_svg(self, target_date, width, baseline_y):
+        """
+        SNAP/WiNAP overlay drawn ON TOP of the bars: a translucent
+        FILLED AREA spanning the plot height for every hour inside a
+        discounted grid-fee window (WiNAP winter night, SNAP summer
+        midday), plus a thin solid strip and a label at the start of
+        each contiguous run.
+
+        Uses fill="rgb(...)" + fill-opacity (NOT rgba() in the fill
+        attribute, which some SVG renderers silently skip -- that made
+        an earlier version show only the strip). Empty string when the
+        grid tariff is off or no hour is in a window.
+        """
+        zone_hours = self._zone_hours(target_date)
+        if not any(zone_hours):
+            return ""
+        area = {"winap": "rgb(125, 170, 255)", "snap": "rgb(255, 205, 110)"}
+        strip = {"winap": "#7d9dff", "snap": "#ffc76e"}
+        out = ""
+        for hour, zone in enumerate(zone_hours):
+            if not zone:
+                continue
+            x = hour * width
+            out += (
+                f'<rect x="{x}" y="0" width="{width}" '
+                f'height="{baseline_y}" fill="{area[zone]}" '
+                f'fill-opacity="0.25" stroke="none"/>'
+            )
+        for hour, zone in enumerate(zone_hours):
+            if not zone:
+                continue
+            x = hour * width
+            out += (
+                f'<rect x="{x}" y="0" width="{width}" height="4" '
+                f'fill="{strip[zone]}" stroke="none"/>'
+            )
+            if hour == 0 or zone_hours[hour - 1] != zone:
+                out += (
+                    f'<text x="{x + 3}" y="16" font-size="9" '
+                    f'fill="{strip[zone]}">{zone.upper()}</text>'
+                )
+        return out
 
     @staticmethod
     def _collect_quarter_keys(blocks, target_date):
@@ -2447,14 +3335,60 @@ class SEUSSWeb:
             return "#9ACD32"        # yellowgreen, bright
         return "#556B2F" if current_hour > hour else "#9ACD32"  # darkolivegreen / yellowgreen
 
+    @staticmethod
+    def _orange_color(hour, current_hour, tomorrow):
+        """
+        Orange shade for "charge window vetoed, but the discharge
+        fall-through let the battery SERVE the loads" (FREE self-
+        consumption instead of import). Its own colour: olive reads
+        as "held", which was a half-truth for those hours (observed
+        2026-10-06: the 02:00/04:00 charge blocks drained ~1 kWh
+        each while painted olive). Past hours darker, future
+        brighter, matching the dimming convention.
+        """
+        if tomorrow:
+            return "#FFA500"       # orange, bright
+        return "#CD6600" if current_hour > hour else "#FFA500"  # darkorange3 / orange
+
     def generate_legend_svg(self):
         average_price_today, average_price_tomorrow = (
             self.market_items.get_average_price_by_date(True)
         )
 
-        # Legend dimensions: enough room for 6 entries.
+        # Zone swatches reserve one row each when the grid tariff is on.
+        zone_rows = sum(
+            1 for enabled in (
+                bool(getattr(self.config, "grid_tariff_enabled", False)
+                     and getattr(self.config, "grid_zone_winap_enabled", True)),
+                bool(getattr(self.config, "grid_tariff_enabled", False)
+                     and getattr(self.config, "grid_zone_snap_enabled", True)),
+            ) if enabled
+        )
+        # Shadow-tariff swatch row (comparison companion bars) plus
+        # its daily-average rows (blue lines in the chart).
+        _shadow_items = getattr(self, "shadow_market_items", None)
+        _shadow_name = None
+        shadow_rows = 0
+        shadow_avg_today = shadow_avg_tomorrow = None
+        try:
+            if _shadow_items is not None and _shadow_items.get_current_list():
+                shadow_rows = 1
+                _shadow_name = (
+                    getattr(_shadow_items, "current_market_name", None)
+                    or str(getattr(self.config, "shadow_market", "") or ""))
+                shadow_avg_today, shadow_avg_tomorrow = \
+                    _shadow_items.get_average_price_by_date(True)
+        except Exception:
+            shadow_rows = 0
+        shadow_avg_rows = sum(
+            1 for _v in (shadow_avg_today, shadow_avg_tomorrow)
+            if _v is not None)
+        legend_height = (280 + 28 * zone_rows + 28 * shadow_rows
+                         + 28 * shadow_avg_rows)
+
+        # Legend dimensions: enough room for 7 entries + market line.
         legend_svg = (
-            '<svg width="280" height="240" '
+            f'<svg width="280" height="{legend_height}" '
             'xmlns="http://www.w3.org/2000/svg" '
             'style="border: 1px solid #ccc; margin-top: 18px;">'
         )
@@ -2480,35 +3414,43 @@ class SEUSSWeb:
             f'{blocked_label}</text>'
         )
 
-        # Discharging (red)
+        # Charge vetoed but the battery served the loads (orange)
         legend_svg += (
             '<rect x="10" y="70" width="20" height="20" '
-            'fill="red" stroke="#000" stroke-width="1"/>'
+            'fill="#FFA500" stroke="#000" stroke-width="1"/>'
             '<text x="40" y="85" font-size="12" class="chart-text">'
+            'Vetoed + drained (fall-through)</text>'
+        )
+
+        # Discharging (red)
+        legend_svg += (
+            '<rect x="10" y="100" width="20" height="20" '
+            'fill="red" stroke="#000" stroke-width="1"/>'
+            '<text x="40" y="115" font-size="12" class="chart-text">'
             'Discharging</text>'
         )
 
         # Average today line (magenta)
         legend_svg += (
-            '<rect x="10" y="105" width="20" height="4" '
+            '<rect x="10" y="135" width="20" height="4" '
             'fill="magenta" stroke="#000" stroke-width="1"/>'
-            f'<text x="40" y="115" font-size="12" class="chart-text">'
+            f'<text x="40" y="145" font-size="12" class="chart-text">'
             f'Average Today ({average_price_today})</text>'
         )
 
         # Average tomorrow line (magenta)
         legend_svg += (
-            '<rect x="10" y="135" width="20" height="4" '
+            '<rect x="10" y="165" width="20" height="4" '
             'fill="magenta" stroke="#000" stroke-width="1"/>'
-            f'<text x="40" y="145" font-size="12" class="chart-text">'
+            f'<text x="40" y="175" font-size="12" class="chart-text">'
             f'Average Tomorrow ({average_price_tomorrow})</text>'
         )
 
         # Charging price limit line (yellow)
         legend_svg += (
-            '<rect x="10" y="165" width="20" height="4" '
+            '<rect x="10" y="195" width="20" height="4" '
             'fill="yellow" stroke="#000" stroke-width="1"/>'
-            f'<text x="40" y="175" font-size="12" class="chart-text">'
+            f'<text x="40" y="205" font-size="12" class="chart-text">'
             f'Charging Price Limit ({self.config.charging_price_limit})</text>'
         )
 
@@ -2519,11 +3461,65 @@ class SEUSSWeb:
             else 'Charging Price Hard Cap'
         )
         legend_svg += (
-            '<rect x="10" y="195" width="20" height="4" '
+            '<rect x="10" y="225" width="20" height="4" '
             'fill="blue" stroke="#000" stroke-width="1"/>'
-            f'<text x="40" y="205" font-size="12" class="chart-text">'
+            f'<text x="40" y="235" font-size="12" class="chart-text">'
             f'{ceiling_label} ({self._effective_price_ceiling()})</text>'
         )
+
+        # Shadow average lines (blue, like magenta primary averages).
+        if shadow_rows:
+            _avg_row = 0
+            for _label, _val in (
+                    ("Shadow Average Today", shadow_avg_today),
+                    ("Shadow Average Tomorrow", shadow_avg_tomorrow)):
+                if _val is None:
+                    continue
+                _ay = 248 + 28 * _avg_row
+                _avg_row += 1
+                legend_svg += (
+                    '<rect x="10" y="%d" width="20" height="4" '
+                    'fill="#4da3ff" stroke="#000" stroke-width="1"/>'
+                    '<text x="40" y="%d" font-size="12" class="chart-text">'
+                    '%s (%s)</text>'
+                    % (_ay, _ay + 10, _label, _val)
+                )
+
+        # SNAP/WiNAP zone swatches (only with the grid tariff on).
+        # The label reuses the strip colours of the chart overlay.
+        if getattr(self.config, "grid_tariff_enabled", False):
+            zone_row = 0
+            for name, color, label in (
+                ("winap", "#7d9dff", "WiNAP (Oct-Mar, 23-05, from 2027)"),
+                ("snap", "#ffc76e", "SNAP (Apr-Sep, 10-16)"),
+            ):
+                enabled = bool(getattr(
+                    self.config,
+                    "grid_zone_winap_enabled" if name == "winap"
+                    else "grid_zone_snap_enabled", True))
+                if not enabled:
+                    continue
+                y = 248 + 28 * shadow_avg_rows + 28 * zone_row
+                zone_row += 1
+                legend_svg += (
+                    f'<rect x="10" y="{y}" width="20" height="4" '
+                    f'fill="{color}" stroke="#000" stroke-width="1"/>'
+                    f'<text x="40" y="{y + 12}" font-size="12" '
+                    f'class="chart-text">{label}</text>'
+                )
+
+        # Shadow tariff swatch (solid slim companion bars right of
+        # the main bars; comparison only, never steers).
+        if shadow_rows:
+            _sy = 248 + 28 * shadow_avg_rows + 28 * zone_rows
+            legend_svg += (
+                f'<rect x="10" y="{_sy}" width="20" height="14" '
+                f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
+                f'stroke-width="1"/>'
+                f'<text x="40" y="{_sy + 12}" font-size="12" '
+                f'class="chart-text">Shadow tariff ({_shadow_name}, '
+                f'comparison only)</text>'
+            )
 
         # Active market data source (RAM attributes of the itemlist --
         # shows which feed the chart data came from).
@@ -2536,8 +3532,10 @@ class SEUSSWeb:
             market_line = None
         if market_line:
             legend_svg += (
-                '<text x="10" y="228" font-size="12" '
+                '<text x="10" y="%d" font-size="12" '
                 f'class="chart-text">{market_line}</text>'
+                % (258 + 28 * zone_rows + 28 * shadow_rows
+                   + 28 * shadow_avg_rows)
             )
 
         legend_svg += "</svg>"
@@ -2602,7 +3600,7 @@ class SEUSSWeb:
     def _extract_table_values(self, markdown_text):
         result_dict = {}
 
-        # Suche nach Zeilen, die mit "|" beginnen und nicht den Überschriften entsprechen
+        # Find lines starting with "|" that are not headings
         splitlines = markdown_text.splitlines()
         lines = [line.strip() for line in splitlines if line.strip().startswith('|') and "Setting" not in line.split(' ', 1)[0] and "Meaning" not in line.split(' ', 1)[0] and "-------" not in line]
         for line in lines:

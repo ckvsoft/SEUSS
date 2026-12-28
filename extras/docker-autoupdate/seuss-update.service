@@ -1,0 +1,17 @@
+# Example systemd service for automatic SEUSS Docker updates.
+# Adapt WorkingDirectory to your installation path, then:
+#   sudo cp seuss-update.service seuss-update.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now seuss-update.timer
+# The script backs up config+status, downloads the branch (main =
+# stable; use dev only for test installs), preserves data/, rebuilds
+# and health-checks. Without changes it exits immediately.
+[Unit]
+Description=SEUSS Docker update (main branch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/seuss
+ExecStart=/bin/sh -c 'SEUSS_BRANCH=main ./scripts/seuss_docker_update.sh main'

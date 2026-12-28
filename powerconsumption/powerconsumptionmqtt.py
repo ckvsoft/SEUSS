@@ -64,6 +64,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                                   callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
         self.client.on_message = self.on_message
         self.client.on_disconnect = self.on_disconnect
+        self.client.on_connect = self._on_connect
 
         if port == 8883:
             ssl_context = Utils.create_ssl_context(certificate)
@@ -99,7 +100,16 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
 
         if topic in self.data_topics.values():
             topic_key = next((k for k, v in self.data_topics.items() if v == topic), None)
-            self.handler.update_values(topic_key, payload)
+            try:
+                self.handler.update_values(topic_key, payload)
+            except Exception as e:
+                # One bad payload must never kill the paho loop
+                # thread (that froze all live power + grid-demand
+                # data at zero). Log and drop this message.
+                self.logger.log.error(
+                    f"Power update_values failed for {topic}: {e}",
+                    exc_info=True)
+                return
 
             if self.handler.all_required_data_complete() and self.handler.check_for_data():
                 self.current_power = self.handler.get_power("AC_POWER")
@@ -119,6 +129,24 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     # never kill the MQTT loop thread. Log and continue.
                     self.logger.log.error(f"Power update failed: {e}", exc_info=True)
 
+    def _on_connect(self, client, userdata, flags, rc, properties=None):
+        """(Re)subscribe all data topics on every (re)connect.
+
+        loop_forever reconnects the transport by itself, but with a
+        clean session the broker has dropped the subscriptions --
+        without this, a single broker/GX restart (e.g. the weekend
+        config re-import) silently starves every realtime value
+        while the emit loop keeps sending zeros (verified live
+        2026-12-28)."""
+        if rc != 0:
+            return
+        for topic in (self.data_topics or {}).values():
+            try:
+                client.subscribe(topic)
+            except Exception as e:
+                self.logger.log.debug(
+                    f"resubscribe failed for {topic}: {e}")
+
     def on_disconnect(self, client, userdata, *args):
         """Universal disconnect callback compatible with all Paho versions"""
         self.logger.log.debug(f"Disconnected from MQTT broker. Args: {args}")
@@ -136,6 +164,32 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     # that silently overwrote last year's same-yday
                     # entry every January.
                     self.energy_costs_by_day[self._today_iso()] = total_cost
+                    # Shadow twin (comparison only): mirror today's
+                    # running shadow total like the active cost above.
+                    partial_shadow_total = (
+                        sum(self.energy_costs_shadow_by_hour.values())
+                        if self.energy_costs_shadow_by_hour else None)
+                    # Active cost over the shadow-covered hours only
+                    # (first shadow day starts mid-day): the honest
+                    # counterpart for the saved-vs-shadow tile.
+                    shadow_covered_active = (
+                        sum(self.energy_costs_by_hour.get(h, 0) or 0
+                            for h in self.energy_costs_shadow_by_hour)
+                        if self.energy_costs_shadow_by_hour else None)
+                    if partial_shadow_total is not None:
+                        self.energy_costs_shadow_by_day[
+                            self._today_iso()] = partial_shadow_total
+                    # Today-so-far FULL shadow cost, retrocomputed
+                    # over all hours with active cost data (both
+                    # price curves for today are known): this is the
+                    # "what would today-so-far have cost at the shadow
+                    # tariff" number, comparable to Grid Cost today.
+                    retro_shadow_total = (
+                        self.retro_shadow_cost_today_cents())
+                    shadow_total = (
+                        retro_shadow_total
+                        if retro_shadow_total is not None
+                        else partial_shadow_total)
 
                     pv = self.handler.get_power("PV_POWER") or 0
 
@@ -168,19 +222,24 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     except Exception:
                         pass
 
-                    # Live loss & efficiency from the energy balance
-                    # over the consistent snapshot values. While the PV
-                    # feed is out, use the reconstructed PV as input --
-                    # otherwise the balance is structurally short.
-                    _pv_eff = pv if not pv_stale else pv_estimate
-                    energy_in = _pv_eff + max(_grid, 0) + max(-_batt, 0)
-                    energy_out = _house + max(-_grid, 0) + max(_batt, 0)
-                    if energy_in > 0:
-                        loss = max(energy_in - energy_out, 0)
-                        efficiency = min((energy_out / energy_in) * 100, 100)
-                    else:
-                        loss = 0
-                        efficiency = 100
+                    # Realtime loss & efficiency from integrated
+                    # energy over rolling windows (15/60 min) instead
+                    # of the instantaneous frame ratio: components
+                    # arrive with skew, so the per-frame % jittered
+                    # between 0-100 at low power. Buckets use reported
+                    # PV (same definition as the daily loss); the
+                    # reconstructed PV above stays a display-only
+                    # fallback for the pv tile.
+                    try:
+                        _roll15 = self.get_rolling_loss_efficiency(15)
+                    except Exception:
+                        _roll15 = {}
+                    try:
+                        _roll60 = self.get_rolling_loss_efficiency(60)
+                    except Exception:
+                        _roll60 = {}
+                    loss = _roll15.get("loss_w")
+                    efficiency = _roll15.get("efficiency_pct")
 
                     self.soc = self.handler.get_power("SOC")
                     self.logger.log.debug(f"SOC received: {self.soc}")
@@ -193,20 +252,39 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                         count += 1
                         value = (value + self.get_hourly_average()) / count
 
+                    consumption_ref = "-"
+                    try:
+                        from core.conditions import Conditions
+                        _p, _d, _t = Conditions.reference_consumption_day(
+                            self.statsmanager.get_data(
+                                "powerconsumption", "hourly_wh_by_day"))
+                        if _p is not None:
+                            consumption_ref = (f"{_d}, "
+                                               f"{_t / 1000:.1f} kWh")
+                    except Exception:
+                        pass
+
                     if self.ws_server:
                         self.ws_server.emit_ws({
                             'averageWh': value,
+                            'consumptionRef': consumption_ref,
                             'averageWhD': self.get_daily_average(),
                             'power': self.current_power,
                             'grid_power': self.current_grid_power,
                             'battery_power': self.P_DC_consumption_Battery,
                             'costs': cost,
                             'total_costs_today': total_cost,
+                            'total_shadow_costs_today': shadow_total,
+                            'shadow_today_retro': retro_shadow_total is not None,
+                            'active_costs_shadow_hours_today': shadow_covered_active,
                             'pv': pv,
                             'pv_stale': pv_stale,
                             'pv_estimate': pv_estimate,
                             'loss': loss,
                             'efficiency': efficiency,
+                            'loss60m_w': _roll60.get("loss_w"),
+                            'efficiency60m_pct': _roll60.get("efficiency_pct"),
+                            'imbalance15m_wh': _roll15.get("imbalance_wh"),
                             'consumptionD': self.get_daily_wh(),
                             'gridD': self.get_daily_grid_wh(),
                             'gridExportD': self.get_daily_grid_export_wh(),

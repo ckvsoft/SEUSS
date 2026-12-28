@@ -61,6 +61,15 @@ label {
     color: #555;
 }
 
+/* Checkbox rows: keep label and box on one line (the label rule
+   above is block-level for text/select fields). */
+label:has(+ input[type="checkbox"]),
+label:has(+ input[type="hidden"] + input[type="checkbox"]) {
+    display: inline-block;
+    margin-right: 8px;
+    margin-bottom: 10px;
+}
+
 select,
 input[type="text"],
 input[type="password"] {
@@ -80,6 +89,33 @@ fieldset {
 legend {
     font-weight: bold;
     color: #333;
+}
+
+/* Collapsible config-editor sections (left column groups). Closed
+   sections keep their inputs submittable -- <details> only folds
+   the view, it does not disable the fields inside. */
+.cfg-section {
+    margin-bottom: 20px;
+    border: 1px solid #ccc;
+    padding: 10px;
+    background-color: #fff;
+}
+
+.cfg-section > summary {
+    font-weight: bold;
+    color: #333;
+    cursor: pointer;
+    padding: 2px 0 8px;
+}
+
+.cfg-subhead {
+    margin: 18px 0 8px;
+    color: #333;
+    font-size: 1em;
+}
+
+body.dark-mode .cfg-subhead {
+    color: #ccc;
 }
 
 .economic-note {
@@ -141,6 +177,15 @@ body.dark-mode fieldset {
 }
 
 body.dark-mode legend {
+    color: #ccc;
+}
+
+body.dark-mode .cfg-section {
+    background-color: #444;
+    border-color: #666;
+}
+
+body.dark-mode .cfg-section > summary {
     color: #ccc;
 }
 
@@ -211,6 +256,20 @@ nav a {
  .tooltip.icon {
     cursor: pointer;
  }
+
+.instance-label {
+  display: inline-block;
+  margin-left: 0.5em;
+  padding: 0.15em 0.6em;
+  border-radius: 1em;
+  font-size: 0.75em;
+  font-weight: 700;
+  vertical-align: middle;
+  background: #666;
+  color: #fff;
+}
+.instance-label.instance-live { background: #1a7f37; }
+.instance-label.instance-observation { background: #b25e09; }
 
 #logo {
   width: 150px;
@@ -350,4 +409,30 @@ body.dark-mode #soc-value {
 
 body.dark-mode .chart-text {
     fill: #fff;
+}
+
+/*
+ * Manual grid feed-in panel (index page): slider + live value +
+ * status line. Simple flex row so the slider and the watt display
+ * sit side by side on any width; the note stays small and grey.
+ */
+.feedin-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0;
+}
+
+.feedin-row input[type="range"] {
+    flex: 1;
+}
+
+#feedinStatus {
+    font-weight: bold;
+    margin: 4px 0;
+}
+
+.feedin-note {
+    font-size: 0.85em;
+    color: #888;
 }

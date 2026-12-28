@@ -5,9 +5,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Statistics</title>
-    <link rel="stylesheet" type="text/css" href="/static/styles.css">
-    <link rel="shortcut icon" href="/static/favicon.ico" />
+    <title>{{get('instance_label','SEUSS')}} — Statistics</title>
+    <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
+    <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
     <style>
         /*
          * Stats page layout. The global body uses
@@ -113,6 +113,7 @@
             color: #555;
         }
 
+        .stats-details summary { cursor: pointer; opacity: 0.75; }
         .stats-section-heading {
             padding: 0 1em;
             margin-top: 1em;
@@ -175,13 +176,16 @@
          data-today-battery-charge="{{ stats['today']['battery_charge_wh'] }}"
          data-today-battery-discharge="{{ stats['today']['battery_discharge_wh'] }}"
          data-today-cost="{{ stats['today']['cost_eur'] }}"
+          data-today-shadow-cost="{{ stats['today']['shadow_cost_eur'] }}"
+          data-today-saved="{{ stats['today']['saved_vs_shadow_eur'] }}"
+          data-today-covered-cost="{{ stats['today']['covered_cost_eur'] }}"
          data-today-cycles="{{ stats['today']['cycles'] }}"
          data-today-rte="{{ stats['today']['rte_pct'] }}"
          data-today-loss="{{ stats['today']['loss_wh'] }}"
          data-today-imbalance="{{ stats['today']['imbalance_wh'] }}"
          data-today-solar-skips="{{ stats['today']['solar_skips'] }}"
-         data-today-battery-skips="{{ stats['today']['battery_skips'] }}"
-         data-today-battery-overnext-skips="{{ stats['today']['battery_overnext_skips'] }}"
+         data-today-economic-skips="{{ stats['today']['economic_skips'] }}"
+         data-today-cheaper-cluster-skips="{{ stats['today']['cheaper_cluster_skips'] }}"
          data-today-battery-expensive-phase-skips="{{ stats['today']['battery_expensive_phase_skips'] }}"
          data-today-soc-target-skips="{{ stats['today']['soc_target_skips'] }}"
          data-today-negative-price-skips="{{ stats['today']['negative_price_skips'] }}"
@@ -194,13 +198,16 @@
          data-yesterday-battery-charge="{{ stats['yesterday']['battery_charge_wh'] }}"
          data-yesterday-battery-discharge="{{ stats['yesterday']['battery_discharge_wh'] }}"
          data-yesterday-cost="{{ stats['yesterday']['cost_eur'] }}"
+          data-yesterday-shadow-cost="{{ stats['yesterday']['shadow_cost_eur'] }}"
+          data-yesterday-saved="{{ stats['yesterday']['saved_vs_shadow_eur'] }}"
+          data-yesterday-covered-cost="{{ stats['yesterday']['covered_cost_eur'] }}"
          data-yesterday-cycles="{{ stats['yesterday']['cycles'] }}"
          data-yesterday-rte="{{ stats['yesterday']['rte_pct'] }}"
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
          data-yesterday-imbalance="{{ stats['yesterday']['imbalance_wh'] }}"
          data-yesterday-solar-skips="{{ stats['yesterday']['solar_skips'] }}"
-         data-yesterday-battery-skips="{{ stats['yesterday']['battery_skips'] }}"
-         data-yesterday-battery-overnext-skips="{{ stats['yesterday']['battery_overnext_skips'] }}"
+         data-yesterday-economic-skips="{{ stats['yesterday']['economic_skips'] }}"
+         data-yesterday-cheaper-cluster-skips="{{ stats['yesterday']['cheaper_cluster_skips'] }}"
          data-yesterday-battery-expensive-phase-skips="{{ stats['yesterday']['battery_expensive_phase_skips'] }}"
          data-yesterday-soc-target-skips="{{ stats['yesterday']['soc_target_skips'] }}"
          data-yesterday-negative-price-skips="{{ stats['yesterday']['negative_price_skips'] }}"
@@ -213,13 +220,16 @@
          data-week-battery-charge="{{ stats['week']['battery_charge_wh'] }}"
          data-week-battery-discharge="{{ stats['week']['battery_discharge_wh'] }}"
          data-week-cost="{{ stats['week']['cost_eur'] }}"
+          data-week-shadow-cost="{{ stats['week']['shadow_cost_eur'] }}"
+          data-week-saved="{{ stats['week']['saved_vs_shadow_eur'] }}"
+          data-week-covered-cost="{{ stats['week']['covered_cost_eur'] }}"
          data-week-cycles="{{ stats['week']['cycles'] }}"
          data-week-rte="{{ stats['week']['rte_pct'] }}"
          data-week-loss="{{ stats['week']['loss_wh'] }}"
          data-week-imbalance="{{ stats['week']['imbalance_wh'] }}"
          data-week-solar-skips="{{ stats['week']['solar_skips'] }}"
-         data-week-battery-skips="{{ stats['week']['battery_skips'] }}"
-         data-week-battery-overnext-skips="{{ stats['week']['battery_overnext_skips'] }}"
+         data-week-economic-skips="{{ stats['week']['economic_skips'] }}"
+         data-week-cheaper-cluster-skips="{{ stats['week']['cheaper_cluster_skips'] }}"
          data-week-battery-expensive-phase-skips="{{ stats['week']['battery_expensive_phase_skips'] }}"
          data-week-soc-target-skips="{{ stats['week']['soc_target_skips'] }}"
          data-week-negative-price-skips="{{ stats['week']['negative_price_skips'] }}"
@@ -232,13 +242,16 @@
          data-month-battery-charge="{{ stats['month']['battery_charge_wh'] }}"
          data-month-battery-discharge="{{ stats['month']['battery_discharge_wh'] }}"
          data-month-cost="{{ stats['month']['cost_eur'] }}"
+          data-month-shadow-cost="{{ stats['month']['shadow_cost_eur'] }}"
+          data-month-saved="{{ stats['month']['saved_vs_shadow_eur'] }}"
+          data-month-covered-cost="{{ stats['month']['covered_cost_eur'] }}"
          data-month-cycles="{{ stats['month']['cycles'] }}"
          data-month-rte="{{ stats['month']['rte_pct'] }}"
          data-month-loss="{{ stats['month']['loss_wh'] }}"
          data-month-imbalance="{{ stats['month']['imbalance_wh'] }}"
          data-month-solar-skips="{{ stats['month']['solar_skips'] }}"
-         data-month-battery-skips="{{ stats['month']['battery_skips'] }}"
-         data-month-battery-overnext-skips="{{ stats['month']['battery_overnext_skips'] }}"
+         data-month-economic-skips="{{ stats['month']['economic_skips'] }}"
+         data-month-cheaper-cluster-skips="{{ stats['month']['cheaper_cluster_skips'] }}"
          data-month-battery-expensive-phase-skips="{{ stats['month']['battery_expensive_phase_skips'] }}"
          data-month-soc-target-skips="{{ stats['month']['soc_target_skips'] }}"
          data-month-negative-price-skips="{{ stats['month']['negative_price_skips'] }}"
@@ -251,13 +264,16 @@
          data-year-battery-charge="{{ stats['year']['battery_charge_wh'] }}"
          data-year-battery-discharge="{{ stats['year']['battery_discharge_wh'] }}"
          data-year-cost="{{ stats['year']['cost_eur'] }}"
+          data-year-shadow-cost="{{ stats['year']['shadow_cost_eur'] }}"
+          data-year-saved="{{ stats['year']['saved_vs_shadow_eur'] }}"
+          data-year-covered-cost="{{ stats['year']['covered_cost_eur'] }}"
          data-year-cycles="{{ stats['year']['cycles'] }}"
          data-year-rte="{{ stats['year']['rte_pct'] }}"
          data-year-loss="{{ stats['year']['loss_wh'] }}"
          data-year-imbalance="{{ stats['year']['imbalance_wh'] }}"
          data-year-solar-skips="{{ stats['year']['solar_skips'] }}"
-         data-year-battery-skips="{{ stats['year']['battery_skips'] }}"
-         data-year-battery-overnext-skips="{{ stats['year']['battery_overnext_skips'] }}"
+         data-year-economic-skips="{{ stats['year']['economic_skips'] }}"
+         data-year-cheaper-cluster-skips="{{ stats['year']['cheaper_cluster_skips'] }}"
          data-year-battery-expensive-phase-skips="{{ stats['year']['battery_expensive_phase_skips'] }}"
          data-year-soc-target-skips="{{ stats['year']['soc_target_skips'] }}"
          data-year-negative-price-skips="{{ stats['year']['negative_price_skips'] }}">
@@ -356,11 +372,58 @@
         </div>
 
         <div class="stats-tile cost"
-             title="Stored as cents internally; shown as EUR.">
-            <div class="label">Grid Cost</div>
+             title="Stored as cents internally; shown as EUR. While shadow data exists for this range, this tile shows the covered-period cost (same scope as Shadow Cost (covered)) and the full-range total as a sub-line -- so the three cost tiles always compare like with like.">
+            <div class="label" id="tile-cost-label">
+% if active.get('covered_cost_eur') is not None:
+Grid Cost (covered)
+% else:
+Grid Cost
+% end
+            </div>
             <div class="value">
                 <span id="tile-cost"
-                      title="{{ '{:.4f}'.format(active['cost_eur']) }} ¢">{{ "{:.4f}".format(active['cost_eur'] / 100.0) }}</span>
+                      title="{{ '{:.4f}'.format(active['covered_cost_eur'] if active.get('covered_cost_eur') is not None else active['cost_eur']) }} ¢">
+% if active.get('covered_cost_eur') is not None:
+{{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }}
+% else:
+{{ "{:.4f}".format(active['cost_eur'] / 100.0) }}
+% end
+                </span>
+                <span class="unit">€</span>
+            </div>
+            <div id="tile-cost-full" style="font-size:0.75em; opacity:0.8;">
+% if active.get('covered_cost_eur') is not None and active.get('covered_cost_eur') != active.get('cost_eur'):
+full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
+% end
+            </div>
+        </div>
+
+        <div class="stats-tile cost"
+             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (since {{ stats.get('shadow_first_date') or 'no shadow data yet' }}; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
+            <div class="label">Shadow Cost</div>
+            <div class="value">
+                <span id="tile-shadow-cost">
+% if active.get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(active['shadow_cost_eur'] / 100.0) }}
+% else:
+—
+% end
+                </span>
+                <span class="unit">€</span>
+            </div>
+        </div>
+
+        <div class="stats-tile cost"
+             title="Shadow Cost (covered) minus Grid Cost (covered): positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
+            <div class="label">Saved vs Shadow</div>
+            <div class="value">
+                <span id="tile-saved-shadow" style="{{ 'color:#2e9e2e;' if active.get('saved_vs_shadow_eur') is not None and active['saved_vs_shadow_eur'] >= 0 else ('color:#d33;' if active.get('saved_vs_shadow_eur') is not None else '') }}">
+% if active.get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(active['saved_vs_shadow_eur'] / 100.0) }}
+% else:
+—
+% end
+                </span>
                 <span class="unit">€</span>
             </div>
         </div>
@@ -374,18 +437,18 @@
         </div>
 
         <div class="stats-tile skip"
-             title="How often the battery-range abort condition skipped a charge in this range.">
-            <div class="label">Battery Skips</div>
+             title="How often the economic marginal-price rule vetoed a charge in this range (the live economic abort).">
+            <div class="label">Economic Vetoes</div>
             <div class="value">
-                <span id="tile-battery-skips">{{ active['battery_skips'] }}</span>
+                <span id="tile-economic-skips">{{ active['economic_skips'] }}</span>
             </div>
         </div>
 
         <div class="stats-tile skip"
-             title="How often the look-ahead 'covers until OVERNEXT cheap cluster' abort skipped a charge in this range. Only fires when the battery alone is enough to bridge through the next cheap cluster AND the expensive phase that follows.">
-            <div class="label">Overnext Skips</div>
+             title="How often charging was skipped because a cheaper cluster is coming soon.">
+            <div class="label">Cheaper-Cluster Skips</div>
             <div class="value">
-                <span id="tile-battery-overnext-skips">{{ active['battery_overnext_skips'] }}</span>
+                <span id="tile-cheaper-cluster-skips">{{ active['cheaper_cluster_skips'] }}</span>
             </div>
         </div>
 
@@ -435,14 +498,14 @@
     % has_forecast = sf.get('today_wh') is not None
     <h3 class="stats-section-heading">Solar Forecast</h3>
     % if not has_forecast:
-        <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+        <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
             No solar forecast recorded yet. The forecast runs as part of the
             normal evaluation cycle when at least one PV panel is enabled in
             the configuration and at least one solar forecast provider is
             reachable.
-        </p>
+        </p></details>
     % else:
-        <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+        <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
             <b>Forecast Today</b> = the forecast captured by the active provider
             at its first run today (frozen for the day, falling back to the
             current live value if the morning capture failed).
@@ -452,7 +515,7 @@
             recent actual yield vs. the raw provider forecast, clipped to
             [0.2, 2.0]. SEUSS multiplies every raw provider number by this
             before showing it.
-        </p>
+        </p></details>
         <div class="stats-tile-grid">
             <div class="stats-tile"
                  title="Adjusted total-day PV yield prediction the active provider made on its first run today, frozen for the rest of the day. If today's morning capture failed, falls back to the current live forecast value. Compare with Measured Today as the day progresses to see how close the model came.">
@@ -528,6 +591,15 @@
     %# reference-detail and don't need to draw the eye.
 
     <h3 class="stats-section-heading">Intraday: Hourly Consumption</h3>
+    % if stats.get('consumption_reference'):
+    <div class="stats-note">
+        Demand reference used by the charge/discharge check:
+        <b>{{ stats['consumption_reference']['day'] }}</b>
+        with {{ "{:.0f}".format(stats['consumption_reference']['wh']) }} Wh
+        (highest of the last 7 days) &mdash; its hourly shape is budgeted,
+        not the long-term average.
+    </div>
+    % end
     <div style="padding: 0 1em 1em 1em; overflow-x: auto;">
         {{ !stats['intraday_svg'] }}
     </div>
@@ -564,7 +636,7 @@
         <thead>
             <tr>
                 <th>Metric</th>
-                <th>Today ({{ stats['today']['iso'] }})</th>
+                <th>Today so far ({{ stats['today']['iso'] }})</th>
                 <th>Yesterday ({{ stats['yesterday']['iso'] }})</th>
             </tr>
         </thead>
@@ -605,11 +677,6 @@
                 <td>{{ "{:.3f}".format(stats['yesterday']['cycles']) }}</td>
             </tr>
             <tr>
-                <td>RTE</td>
-                <td>{{ "--" if stats['today']['rte_pct'] < 0 else "{:.1f} %".format(stats['today']['rte_pct']) }}</td>
-                <td>{{ "--" if stats['yesterday']['rte_pct'] < 0 else "{:.1f} %".format(stats['yesterday']['rte_pct']) }}</td>
-            </tr>
-            <tr>
                 <td>Loss</td>
                 <td>{{ "{:.0f}".format(stats['today']['loss_wh']) }} Wh</td>
                 <td>{{ "{:.0f}".format(stats['yesterday']['loss_wh']) }} Wh</td>
@@ -625,14 +692,14 @@
                 <td>{{ stats['yesterday']['solar_skips'] }}</td>
             </tr>
             <tr>
-                <td>Battery-range skips</td>
-                <td>{{ stats['today']['battery_skips'] }}</td>
-                <td>{{ stats['yesterday']['battery_skips'] }}</td>
+                <td>Economic-veto skips</td>
+                <td>{{ stats['today']['economic_skips'] }}</td>
+                <td>{{ stats['yesterday']['economic_skips'] }}</td>
             </tr>
             <tr>
-                <td>Overnext-cluster skips</td>
-                <td>{{ stats['today']['battery_overnext_skips'] }}</td>
-                <td>{{ stats['yesterday']['battery_overnext_skips'] }}</td>
+                <td>Cheaper-cluster skips</td>
+                <td>{{ stats['today']['cheaper_cluster_skips'] }}</td>
+                <td>{{ stats['yesterday']['cheaper_cluster_skips'] }}</td>
             </tr>
             <tr>
                 <td>Expensive-phase skips</td>
@@ -654,6 +721,40 @@
                 <td title="{{ '{:.4f}'.format(stats['today']['cost_eur']) }} ¢">{{ "{:.4f}".format(stats['today']['cost_eur'] / 100.0) }} €</td>
                 <td title="{{ '{:.4f}'.format(stats['yesterday']['cost_eur']) }} ¢">{{ "{:.4f}".format(stats['yesterday']['cost_eur'] / 100.0) }} €</td>
             </tr>
+            <tr>
+                <td>Grid cost (shadow tariff)</td>
+                <td>
+% if stats['today'].get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(stats['today']['shadow_cost_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+                <td>
+% if stats['yesterday'].get('shadow_cost_eur') is not None:
+{{ "{:.4f}".format(stats['yesterday']['shadow_cost_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+            </tr>
+            <tr>
+                <td>Saved vs shadow (+ = active cheaper)</td>
+                <td{{! ' style="color:#2e9e2e"' if stats['today'].get('saved_vs_shadow_eur') is not None and stats['today']['saved_vs_shadow_eur'] >= 0 else (' style="color:#d33"' if stats['today'].get('saved_vs_shadow_eur') is not None else '')}}>
+% if stats['today'].get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(stats['today']['saved_vs_shadow_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+                <td{{! ' style="color:#2e9e2e"' if stats['yesterday'].get('saved_vs_shadow_eur') is not None and stats['yesterday']['saved_vs_shadow_eur'] >= 0 else (' style="color:#d33"' if stats['yesterday'].get('saved_vs_shadow_eur') is not None else '')}}>
+% if stats['yesterday'].get('saved_vs_shadow_eur') is not None:
+{{ "{:+.4f}".format(stats['yesterday']['saved_vs_shadow_eur'] / 100.0) }} €
+% else:
+—
+% end
+                </td>
+            </tr>
         </tbody>
     </table>
 
@@ -663,14 +764,14 @@
             Show day totals instead
         </button>
     </h3>
-    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+    <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
         Continuous charge/discharge phases that ignore the midnight rollover.
         Better than per-day totals when a discharge spans two calendar days
         (e.g. evening to next afternoon). The current session is what's
         happening right now; below it, the last 7 days of finalised sessions.
         Brief reversals (PV blip during discharge) of less than 10 minutes are
         absorbed into the same session.
-    </p>
+    </p></details>
     % bs = stats.get('battery_sessions', {}) or {}
     % cur = bs.get('current') or {}
     % hist = bs.get('history') or []
@@ -756,7 +857,7 @@
     </div>
 
     <h3 class="stats-section-heading">Today's Hourly Energy Balance</h3>
-    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
+    <details class="stats-details"><summary>Details</summary><p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">
         Per-hour breakdown of today's energy balance. <b>Loss</b> is non-negative
         (input − usable when positive), typical inverter / wiring loss should be
         a few percent of throughput. <b>Imbalance</b> is signed: a NEGATIVE value
@@ -764,7 +865,7 @@
         at a missing source or a sensor sign issue. Hours with no activity yet
         (loss = 0 and imbalance = 0) are hidden so the table only shows what's
         actually happened today.
-    </p>
+    </p></details>
     <table class="stats-compare">
         <thead>
             <tr>
@@ -806,12 +907,12 @@
                 <td>{{ stats['solar_skip_total'] }}</td>
             </tr>
             <tr>
-                <td>Battery-range skips total</td>
-                <td>{{ stats['battery_skip_total'] }}</td>
+                <td>Economic-veto skips total</td>
+                <td>{{ stats['economic_skip_total'] }}</td>
             </tr>
             <tr>
-                <td>Overnext-cluster skips total</td>
-                <td>{{ stats['battery_overnext_skip_total'] }}</td>
+                <td>Cheaper-cluster skips total</td>
+                <td>{{ stats['cheaper_cluster_skip_total'] }}</td>
             </tr>
             <tr>
                 <td>Expensive-phase skips total</td>
@@ -828,14 +929,28 @@
         </tbody>
     </table>
 
+    <h3 class="stats-section-heading">Grid Demand (Peak)</h3>
+    <table class="stats-compare">
+        <tbody>
+            <tr><td>Month peak (15-min average)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('month_peak_w', 0) or 0) }} W</td></tr>
+            <tr><td>Hard limit</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('hard_limit_w', 0) or 0) }} W</td></tr>
+            <tr><td>Soft target (0 = off)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('charge_target_w', 0) or 0) }} W</td></tr>
+            <tr><td>Effective cap now</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('shaving_cap_w', stats['grid_demand'].get('hard_limit_w', 0)) or 0) }} W</td></tr>
+            <tr><td>Quarter average (running)</td><td>{{ "{:.0f}".format(stats['grid_demand'].get('quarter_avg_w', 0) or 0) }} W</td></tr>
+            <tr><td>Quarter remaining</td><td>{{ stats['grid_demand'].get('quarter_remaining_s', 0) or 0 }} s</td></tr>
+            <tr><td>Shaving armed</td><td>{{ 'yes' if stats['grid_demand'].get('shaving') else 'no' }}</td></tr>
+            <tr><td>Discharge gate open (demand)</td><td>{{ 'yes' if stats['grid_demand'].get('gate_open') else 'no' }}</td></tr>
+        </tbody>
+    </table>
+    <p style="font-size: 0.9em; opacity: 0.85; margin: 0.4em 0 0.8em 0;">Snapshot at page load. Live values: index-page Grid Demand panel / <code>/api/battery</code>.</p>
+
     <p class="stats-note">
         % if stats['history_days_available'] == 0:
             No completed days in history yet -- the Yesterday / 7 Days / Month / Year
             tabs will populate as SEUSS keeps running.
         % else:
             {{ stats['history_days_available'] }} day(s) of completed history
-            available. Charts (intraday curves and forecast vs. actual) will be
-            added in Part C.
+            available.
         % end
     </p>
 
@@ -887,24 +1002,76 @@
                 // RTE -1 marker = invalid (discharge > charge), render as "--"
                 const rteRaw = parseFloat(get('rte'));
                 setText('tile-rte', (isNaN(rteRaw) || rteRaw < 0) ? '--' : rteRaw.toFixed(1));
+                const rteTile = document.getElementById('tile-rte');
+                if (rteTile) {
+                    const rteBox = rteTile.closest('.stats-tile');
+                    if (rteBox) rteBox.style.display =
+                        (range === 'today' || range === 'yesterday') ? 'none' : '';
+                }
                 setText('tile-loss', formatNum(get('loss'), 0));
                 // Imbalance: keep the explicit sign so users see + vs -.
                 const imb = parseFloat(get('imbalance')) || 0;
                 const imbEl = document.getElementById('tile-imbalance');
                 if (imbEl) imbEl.textContent = (imb >= 0 ? '+' : '') + imb.toFixed(0);
                 setText('tile-solar-skips', get('solar-skips') || '0');
-                setText('tile-battery-skips', get('battery-skips') || '0');
-                setText('tile-battery-overnext-skips', get('battery-overnext-skips') || '0');
+                setText('tile-economic-skips', get('economic-skips') || '0');
+                setText('tile-cheaper-cluster-skips', get('cheaper-cluster-skips') || '0');
                 setText('tile-battery-expensive-phase-skips', get('battery-expensive-phase-skips') || '0');
                 setText('tile-soc-target-skips', get('soc-target-skips') || '0');
                 setText('tile-negative-price-skips', get('negative-price-skips') || '0');
 
                 // Cost: stored in cents, shown as EUR; tooltip keeps cents.
+                // Scope rule: while shadow data exists for this range,
+                // the Grid Cost tile shows the COVERED-period cost
+                // (same scope as Shadow Cost/Saved) and the full-range
+                // total moves to the sub-line -- the three tiles must
+                // never mix scopes (full day vs partial shadow).
                 const costRaw = parseFloat(get('cost')) || 0;
+                const coveredRaw = parseFloat(get('covered-cost'));
+                const hasCovered = !isNaN(coveredRaw);
                 const tileCost = document.getElementById('tile-cost');
                 if (tileCost) {
-                    tileCost.textContent = (costRaw / 100.0).toFixed(4);
-                    tileCost.setAttribute('title', costRaw.toFixed(4) + ' ¢');
+                    const shownRaw = hasCovered ? coveredRaw : costRaw;
+                    tileCost.textContent = (shownRaw / 100.0).toFixed(4);
+                    tileCost.setAttribute('title', shownRaw.toFixed(4) + ' ¢' + (hasCovered ? ' (covered period)' : ''));
+                }
+                const tileCostLabel = document.getElementById('tile-cost-label');
+                if (tileCostLabel) {
+                    tileCostLabel.textContent = hasCovered ? 'Grid Cost (covered)' : 'Grid Cost';
+                }
+                const tileCostFull = document.getElementById('tile-cost-full');
+                if (tileCostFull) {
+                    tileCostFull.textContent = (hasCovered && coveredRaw !== costRaw)
+                        ? ('full range: ' + (costRaw / 100.0).toFixed(4) + ' €') : '';
+                }
+                // Shadow twin + saving (shadow − actual; + = active
+                // tariff was cheaper). 'None' attr = no shadow data.
+                const shadowRaw = parseFloat(get('shadow-cost'));
+                const tileShadowCost = document.getElementById('tile-shadow-cost');
+                const tileSavedShadow = document.getElementById('tile-saved-shadow');
+                if (tileShadowCost) {
+                    if (isNaN(shadowRaw)) {
+                        tileShadowCost.textContent = '—';
+                        tileShadowCost.setAttribute('title', '');
+                    } else {
+                        tileShadowCost.textContent = (shadowRaw / 100.0).toFixed(4);
+                        tileShadowCost.setAttribute('title', shadowRaw.toFixed(4) + ' ¢');
+                    }
+                }
+                if (tileSavedShadow) {
+                    // Server-computed over shadow-covered days/hours
+                    // only (never full-range active minus partial
+                    // shadow -- that mismatch showed -2.76 EUR).
+                    const savedRaw = parseFloat(get('saved'));
+                    if (isNaN(savedRaw)) {
+                        tileSavedShadow.textContent = '—';
+                        tileSavedShadow.style.color = '';
+                        tileSavedShadow.setAttribute('title', '');
+                    } else {
+                        tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                        tileSavedShadow.style.color = savedRaw >= 0 ? '#2e9e2e' : '#d33';
+                        tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual, covered days/hours only)');
+                    }
                 }
 
                 tabs.forEach(t => {
@@ -935,14 +1102,17 @@
             // Two-candidate auto-detect for the WS URL:
             //   slot 0: same-host:same-port/ws  -- works behind a reverse
             //           proxy that routes /ws by path
-            //   slot 1: same-host:8765           -- direct LAN connection
+            //   slot 1: same-host:<this instance's published WS port>
+            //           injected by the server (SEUSS_PUBLIC_WS_PORT,
+            //           8765 for plain LAN installs)
             // The first candidate that connects wins and is locked in.
             const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const wsHost = window.location.hostname;
             const wsPagePort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+            const publicWsPort = {{get('public_ws_port', 8765)}};
             const wsCandidates = [
-                wsProtocol + '//' + wsHost + ':' + wsPagePort + '/ws',
-                wsProtocol + '//' + wsHost + ':8765',
+                wsProtocol + '//' + wsHost + ':' + wsPagePort + '{{base_path}}/ws',
+                wsProtocol + '//' + wsHost + ':' + publicWsPort,
             ];
             let wsCandidateIndex = 0;
             let wsUrl = wsCandidates[0];
@@ -1003,6 +1173,49 @@
                         if (tileCost) {
                             tileCost.textContent = (data.total_costs_today / 100.0).toFixed(4);
                             tileCost.setAttribute('title', data.total_costs_today.toFixed(4) + ' \u00a2');
+                        }
+                    }
+                }
+                if (typeof data.total_shadow_costs_today === 'number') {
+                    grid.setAttribute('data-today-shadow-cost', data.total_shadow_costs_today);
+                    if (isTodayActive()) {
+                        const tileShadowCost = document.getElementById('tile-shadow-cost');
+                        const tileSavedShadow = document.getElementById('tile-saved-shadow');
+                        if (tileShadowCost) {
+                            tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
+                            tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
+                        }
+                        // Grid Cost tile scope: with retrocomputed
+                        // full today-so-far shadow costs the covered
+                        // scope IS the full day -- show the full-range
+                        // value (already set above) under the plain
+                        // label; without retro, covered-hours scope.
+                        const tileCostLive = document.getElementById('tile-cost');
+                        const tileCostLabelLive = document.getElementById('tile-cost-label');
+                        const tileCostFullLive = document.getElementById('tile-cost-full');
+                        if (tileCostLive && data.shadow_today_retro) {
+                            tileCostLive.textContent = (data.total_costs_today / 100.0).toFixed(4);
+                            tileCostLive.setAttribute('title', data.total_costs_today.toFixed(4) + ' \u00a2');
+                            if (tileCostLabelLive) tileCostLabelLive.textContent = 'Grid Cost';
+                            if (tileCostFullLive) tileCostFullLive.textContent = '';
+                        } else if (tileCostLive && typeof data.active_costs_shadow_hours_today === 'number') {
+                            tileCostLive.textContent = (data.active_costs_shadow_hours_today / 100.0).toFixed(4);
+                            tileCostLive.setAttribute('title', data.active_costs_shadow_hours_today.toFixed(4) + ' \u00a2 (covered period)');
+                            if (tileCostLabelLive) tileCostLabelLive.textContent = 'Grid Cost (covered)';
+                            if (tileCostFullLive && typeof data.total_costs_today === 'number') {
+                                tileCostFullLive.textContent = 'full range: ' + (data.total_costs_today / 100.0).toFixed(4) + ' \u20ac';
+                            }
+                        }
+                        if (tileSavedShadow && typeof data.total_costs_today === 'number') {
+                            const coveredActive = data.shadow_today_retro
+                                ? data.total_costs_today
+                                : ((typeof data.active_costs_shadow_hours_today === 'number')
+                                    ? data.active_costs_shadow_hours_today
+                                    : data.total_costs_today);
+                            const savedRaw = data.total_shadow_costs_today - coveredActive;
+                            tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                            tileSavedShadow.style.color = savedRaw >= 0 ? '#2e9e2e' : '#d33';
+                            tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');
                         }
                     }
                 }
