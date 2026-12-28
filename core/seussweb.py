@@ -2613,14 +2613,15 @@ class SEUSSWeb:
         # individual quarter prices, so the user can see what's behind
         # the hourly average.
         # Shadow tariff (comparison only): hourly averages drawn as
-        # offset ghost bars BEHIND the main bars -- shifted right so
-        # a strip (and any height above the main bar) stays visible:
-        # ghost taller than the bar = spot dearer, shorter = cheaper.
-        # While a shadow is active the main bar shrinks to 24px so
-        # the offset strip is wide enough to read.
+        # slim SOLID companion bars directly right of each main bar
+        # (first version as dashed ghost outlines behind the bars
+        # looked like thin spaghetti -- solid fills read clearly):
+        # companion taller than the main bar = spot dearer that
+        # hour, shorter = spot cheaper. While a shadow is active
+        # the main bar shrinks to 22px to make room for its companion.
         shadow_hour_avg, shadow_name = self._shadow_hour_averages(
             target_date)
-        main_bar_w = (width - 3) if not shadow_hour_avg else 24
+        main_bar_w = (width - 3) if not shadow_hour_avg else 22
         slice_width = main_bar_w / 4.0  # leave 3px gap between hour groups
         # SOC-target stop: when active this cycle (charge condition
         # "SOC target reached"), SEUSS cancels the day's remaining
@@ -2658,19 +2659,19 @@ class SEUSSWeb:
                 height = factor
                 y = baseline_y - height
 
-            # Shadow ghost bar for this hour (drawn FIRST, behind the
-            # main slices; offset +10px so its right strip and any
-            # overflow above the main bar stay visible).
+            # Shadow companion bar for this hour: slim solid light-
+            # blue bar right beside the main bar (fully visible over
+            # its whole height -- height comparison at a glance).
             shadow_svg = ""
             if hour in shadow_hour_avg:
                 _sp = shadow_hour_avg[hour]
                 _sh = (abs(_sp) + 1) * factor
                 _sy = baseline_y - _sh if _sp >= 0 else baseline_y
                 shadow_svg = (
-                    f'<rect x="{hour * width + 10}" y="{_sy}" '
-                    f'width="{width - 3}" height="{_sh}" '
-                    f'fill="rgba(77,163,255,0.10)" stroke="#4da3ff" '
-                    f'stroke-width="1.5" stroke-dasharray="4,2"/>'
+                    f'<rect x="{hour * width + main_bar_w + 2}" y="{_sy}" '
+                    f'width="11" height="{_sh}" '
+                    f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
+                    f'stroke-width="1"/>'
                 )
 
             # Track slice colors so we can pick a "dominant" colour for
@@ -3316,14 +3317,14 @@ class SEUSSWeb:
                     f'class="chart-text">{label}</text>'
                 )
 
-        # Shadow tariff swatch (dashed blue ghost bars behind the
-        # main bars, offset right; comparison only, never steers).
+        # Shadow tariff swatch (solid slim companion bars right of
+        # the main bars; comparison only, never steers).
         if shadow_rows:
             _sy = 248 + 28 * zone_rows
             legend_svg += (
                 f'<rect x="10" y="{_sy}" width="20" height="14" '
-                f'fill="rgba(77,163,255,0.10)" stroke="#4da3ff" '
-                f'stroke-width="1.5" stroke-dasharray="4,2"/>'
+                f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
+                f'stroke-width="1"/>'
                 f'<text x="40" y="{_sy + 12}" font-size="12" '
                 f'class="chart-text">Shadow tariff ({_shadow_name}, '
                 f'comparison only)</text>'
