@@ -207,12 +207,17 @@ class Config(Singleton):
         # the soft cap (the hard limit still applies).
         "grid_demand_peak_target_w": 5000.0,
         # Let the battery shave house peaks: when the load alone would
-        # exceed the limit, discharge the difference (only above the SOC
-        # floor below). Off = charge is still capped, but the battery is
-        # never forced to discharge for peak-shaving.
+        # exceed the limit, discharge the difference. SOC cascade
+        # (Venus 60 / hard 65 / soft 70 example): soft shaving drains
+        # down to the hard floor below, hard shaving drains down to
+        # the Venus minimum. Off = charge is still capped, but the
+        # battery is never forced to discharge for peak-shaving.
         "grid_demand_peak_shaving": False,
-        # SOC floor (%) for peak-shaving discharge. At or below this the
-        # pack is protected and an over-limit load is allowed (logged).
+        # Hard-floor boundary (%): where SOFT shaving stops (below
+        # it only the hard tier defends, down to the Venus minimum)
+        # and where the NORMAL discharge stops once the soft bonus
+        # is lost. It does NOT stop hard shaving -- that drains to
+        # the Venus minimum read live from the ESS unit.
         "grid_demand_peak_shaving_min_soc_percent": 30.0,
         # Soft (bonus) tier of the peak shaving (opt-in): two-tier
         # demand charge -- staying under grid_demand_peak_target_w
@@ -221,15 +226,18 @@ class Config(Singleton):
         # triggers the penalty tariff for the whole month. The soft
         # tier therefore shaves house peaks down to the TARGET as
         # well, but ONLY while the bonus is still reachable (closed-
-        # block month peak below the target) and only above the
-        # higher SOC floor below -- the reserve for the hard tier
-        # must never be spent chasing the bonus. A single block over
-        # the target closes the bonus for the month; from then on
-        # only the hard limit is defended.
+        # block month peak below the target), and it drains down
+        # to the HARD floor below -- not to the soft floor. A
+        # single block over the target closes the bonus for the
+        # month; from then on only the hard limit is defended
+        # (down to the Venus minimum).
         "grid_demand_peak_soft_shaving": False,
-        # SOC floor (%) for the SOFT tier. Deliberately higher than
-        # the hard-tier floor: bonus chasing stops well before the
-        # pack's peak-shaving reserve is touched.
+        # Soft-floor boundary (%): where the NORMAL discharge
+        # stops while the soft bonus is still reachable (the
+        # reserve the soft tier then spends down to the hard
+        # floor). It does NOT stop soft shaving -- that drains to
+        # the hard floor. Set it above the hard floor for the
+        # descending cascade (soft 70 > hard 65 > Venus 60).
         "grid_demand_peak_soft_shaving_min_soc_percent": 50.0,
         # Grid work price (ct/kWh): the per-kWh energy component of the
         # network fee, plus the zone discount (%) and the two Austrian

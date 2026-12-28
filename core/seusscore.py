@@ -903,42 +903,58 @@ class SEUSS:
         shaving = bool(getattr(self.config, "grid_demand_peak_shaving", False))
         soc = None
         venus_min_soc = None
+        # SOC cascade (example Venus 60 % / hard floor 65 % / soft
+        # floor 70 %): each function drains down to the NEXT
+        # boundary below its own --
+        #   normal discharge -> soft floor while the bonus is
+        #     reachable, else hard floor (Conditions reserve);
+        #   soft shaving -> hard floor (soft_stop_floor below);
+        #   hard shaving -> Venus minimum (hard_stop_floor below).
+        # The two config floors therefore do NOT stop their own
+        # tier: hard_stop is the Venus minimum read live, and the
+        # hard config floor is where SOFT shaving stops.
+        soft_stop_floor = None
         if shaving:
             try:
-                floor = float(getattr(
+                hard_floor_cfg = float(getattr(
                     self.config,
                     "grid_demand_peak_shaving_min_soc_percent", 30.0))
             except (TypeError, ValueError):
-                floor = 30.0
+                hard_floor_cfg = 30.0
             try:
                 soc = essunit.get_soc()
             except Exception:
                 soc = None
-            # SEUSS reads its SOC values from Venus: the ESS minimum
-            # SOC is the internal loop's hard discharge stop. A SEUSS
-            # config floor below it would keep permitting (and
-            # logging) shaving the hardware no longer delivers --
-            # fold the Venus minimum in as a lower bound for both
-            # tiers (effective floor = max(config, Venus)).
             try:
                 venus_min_soc = essunit.get_battery_minimum_soc_limit()
             except Exception:
                 venus_min_soc = None
             from core.griddemand import effective_soc_floor
-            floor = effective_soc_floor(floor, venus_min_soc)
-            # Protect the pack: no forced discharge at/below the floor,
-            # and none when SOC is unknown (degraded data).
+            # Soft stops at the effective HARD floor (config folded
+            # with Venus: a config below Venus collapses to Venus).
+            soft_stop_floor = effective_soc_floor(
+                hard_floor_cfg, venus_min_soc)
+            # Hard shaving drains to the Venus minimum itself; only
+            # an unknown Venus value falls back to the hard floor.
+            try:
+                hard_stop_floor = (
+                    float(venus_min_soc) if venus_min_soc is not None
+                    else soft_stop_floor)
+            except (TypeError, ValueError):
+                hard_stop_floor = soft_stop_floor
+            # Protect the pack: no forced discharge at/below the
+            # Venus minimum, and none when SOC is unknown.
             if soc is None:
                 shaving = False
             else:
                 try:
-                    shaving = float(soc) > floor
+                    shaving = float(soc) > hard_stop_floor
                 except (TypeError, ValueError):
                     shaving = False
         # Two-tier cap: the soft bonus tier (target under the hard
-        # limit) only while it is still reachable this month and the
-        # SOC sits above the higher soft floor. Any doubt -> hard cap
-        # (the bonus is nice to have, the hard limit is a must).
+        # limit) while the bonus is still reachable this month and
+        # the SOC sits above the hard floor (soft drains down to
+        # it; below it the hard cap applies). Any doubt -> hard cap.
         shaving_cap_w = hard
         if shaving and bool(getattr(
                 self.config, "grid_demand_peak_soft_shaving", False)):
@@ -950,20 +966,12 @@ class SEUSS:
                     month_peak_w = tracker.get_status().get("month_peak_w")
             except Exception:
                 month_peak_w = None
-            try:
-                soft_floor = float(getattr(
-                    self.config,
-                    "grid_demand_peak_soft_shaving_min_soc_percent", 50.0))
-            except (TypeError, ValueError):
-                soft_floor = 50.0
-            from core.griddemand import effective_soc_floor
-            soft_floor = effective_soc_floor(soft_floor, venus_min_soc)
             from core.griddemand import effective_shaving_cap_w
             shaving_cap_w = effective_shaving_cap_w(
-                hard, target, True, soc, soft_floor, month_peak_w)
+                hard, target, True, soc, soft_stop_floor, month_peak_w)
         # SD discharge-gate demand: peak shaving needs the pack
         # physically allowed to discharge. Open the gate only when
-        # shaving is armed (SOC above floor) AND the running 15-min
+        # shaving is armed (SOC above the Venus minimum) AND the running 15-min
         # block average already heads for the effective cap (>70% of
         # it — the soft tier when reachable, else the hard limit) —
         # normal quarters stay gate-closed so HOLD cannot drain the
