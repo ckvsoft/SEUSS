@@ -400,7 +400,7 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
 
         <div class="stats-tile cost"
              title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (since {{ stats.get('shadow_first_date') or 'no shadow data yet' }}; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
-            <div class="label">Shadow Cost (covered)</div>
+            <div class="label">Shadow Cost</div>
             <div class="value">
                 <span id="tile-shadow-cost">
 % if active.get('shadow_cost_eur') is not None:
