@@ -26,7 +26,11 @@
             <span class="update-note"> — Update verfügbar: {{ latest_version }}</span>
 % end
             <button id="seuss-update-btn" type="button"{{! ' disabled' if get('update_requested', False) else ''}}>{{update_button_label}}</button>
-            <span id="seuss-update-hint">% if get('update_requested', False): Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …% end</span>
+            <span id="seuss-update-hint">
+% if get('update_requested', False):
+Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
+% end
+            </span>
             </p>
             <div class="legend-soc-container">
                 <div id="legend_svg">
