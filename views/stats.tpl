@@ -177,6 +177,7 @@
          data-today-battery-discharge="{{ stats['today']['battery_discharge_wh'] }}"
          data-today-cost="{{ stats['today']['cost_eur'] }}"
           data-today-shadow-cost="{{ stats['today']['shadow_cost_eur'] }}"
+          data-today-saved="{{ stats['today']['saved_vs_shadow_eur'] }}"
          data-today-cycles="{{ stats['today']['cycles'] }}"
          data-today-rte="{{ stats['today']['rte_pct'] }}"
          data-today-loss="{{ stats['today']['loss_wh'] }}"
@@ -197,6 +198,7 @@
          data-yesterday-battery-discharge="{{ stats['yesterday']['battery_discharge_wh'] }}"
          data-yesterday-cost="{{ stats['yesterday']['cost_eur'] }}"
           data-yesterday-shadow-cost="{{ stats['yesterday']['shadow_cost_eur'] }}"
+          data-yesterday-saved="{{ stats['yesterday']['saved_vs_shadow_eur'] }}"
          data-yesterday-cycles="{{ stats['yesterday']['cycles'] }}"
          data-yesterday-rte="{{ stats['yesterday']['rte_pct'] }}"
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
@@ -217,6 +219,7 @@
          data-week-battery-discharge="{{ stats['week']['battery_discharge_wh'] }}"
          data-week-cost="{{ stats['week']['cost_eur'] }}"
           data-week-shadow-cost="{{ stats['week']['shadow_cost_eur'] }}"
+          data-week-saved="{{ stats['week']['saved_vs_shadow_eur'] }}"
          data-week-cycles="{{ stats['week']['cycles'] }}"
          data-week-rte="{{ stats['week']['rte_pct'] }}"
          data-week-loss="{{ stats['week']['loss_wh'] }}"
@@ -237,6 +240,7 @@
          data-month-battery-discharge="{{ stats['month']['battery_discharge_wh'] }}"
          data-month-cost="{{ stats['month']['cost_eur'] }}"
           data-month-shadow-cost="{{ stats['month']['shadow_cost_eur'] }}"
+          data-month-saved="{{ stats['month']['saved_vs_shadow_eur'] }}"
          data-month-cycles="{{ stats['month']['cycles'] }}"
          data-month-rte="{{ stats['month']['rte_pct'] }}"
          data-month-loss="{{ stats['month']['loss_wh'] }}"
@@ -257,6 +261,7 @@
          data-year-battery-discharge="{{ stats['year']['battery_discharge_wh'] }}"
          data-year-cost="{{ stats['year']['cost_eur'] }}"
           data-year-shadow-cost="{{ stats['year']['shadow_cost_eur'] }}"
+          data-year-saved="{{ stats['year']['saved_vs_shadow_eur'] }}"
          data-year-cycles="{{ stats['year']['cycles'] }}"
          data-year-rte="{{ stats['year']['rte_pct'] }}"
          data-year-loss="{{ stats['year']['loss_wh'] }}"
@@ -372,7 +377,7 @@
         </div>
 
         <div class="stats-tile cost"
-             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market). Price difference on actual imports -- no re-simulation of battery behaviour.">
+             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (from the first shadow day; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
             <div class="label">Shadow Cost</div>
             <div class="value">
                 <span id="tile-shadow-cost">
@@ -387,7 +392,7 @@
         </div>
 
         <div class="stats-tile cost"
-             title="Shadow cost minus actual cost: positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
+             title="Shadow cost minus actual cost over shadow-covered days/hours only: positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
             <div class="label">Saved vs Shadow</div>
             <div class="value">
                 <span id="tile-saved-shadow">
@@ -1015,13 +1020,16 @@
                     }
                 }
                 if (tileSavedShadow) {
-                    if (isNaN(shadowRaw)) {
+                    // Server-computed over shadow-covered days/hours
+                    // only (never full-range active minus partial
+                    // shadow -- that mismatch showed -2.76 EUR).
+                    const savedRaw = parseFloat(get('saved'));
+                    if (isNaN(savedRaw)) {
                         tileSavedShadow.textContent = '—';
                         tileSavedShadow.setAttribute('title', '');
                     } else {
-                        const savedRaw = shadowRaw - costRaw;
                         tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
-                        tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual)');
+                        tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual, covered days/hours only)');
                     }
                 }
 
@@ -1137,7 +1145,10 @@
                             tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
                         }
                         if (tileSavedShadow && typeof data.total_costs_today === 'number') {
-                            const savedRaw = data.total_shadow_costs_today - data.total_costs_today;
+                            const coveredActive = (typeof data.active_costs_shadow_hours_today === 'number')
+                                ? data.active_costs_shadow_hours_today
+                                : data.total_costs_today;
+                            const savedRaw = data.total_shadow_costs_today - coveredActive;
                             tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
                             tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');
                         }
