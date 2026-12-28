@@ -343,7 +343,10 @@ class SetpointKeeper:
           charge_target_w soft charge cap in W (0 = off): the CHARGE
                           target is throttled to this so grid-charging
                           plus the house load stays at/below it. Purely
-                          additive-by-us; never forces discharge.
+                          additive-by-us; never forces discharge. The
+                          cycle already gates this on bonus
+                          reachability (0 once the month peak has
+                          reached the soft target).
           shaving         allow the battery to discharge to keep the
                           grid import <= hard_limit_w in HOLD/CHARGE.
                           The cycle already folded the SOC floor in.

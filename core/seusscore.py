@@ -636,10 +636,13 @@ class SEUSS:
         if getattr(self.config, "grid_tariff_enabled", False):
             shaving = False
             shaving_cap = 0.0
+            charge_cap = 0.0
             try:
                 if essunit is not None and \
                         hasattr(essunit, "get_demand_control"):
                     dc = essunit.get_demand_control()
+                    if len(dc) > 1:
+                        charge_cap = dc[1]
                     if len(dc) > 2:
                         shaving = dc[2]
                     if len(dc) > 3:
@@ -647,6 +650,7 @@ class SEUSS:
             except Exception:
                 shaving = False
                 shaving_cap = 0.0
+                charge_cap = 0.0
             try:
                 _hard_state = float(getattr(
                     self.config, "grid_demand_peak_limit_w", 0.0) or 0.0)
@@ -659,8 +663,11 @@ class SEUSS:
                 "enabled": True,
                 "hard_limit_w": getattr(
                     self.config, "grid_demand_peak_limit_w", 0.0),
-                "charge_target_w": getattr(
-                    self.config, "grid_demand_peak_target_w", 0.0),
+                # EFFECTIVE charge cap the keeper runs with (0 =
+                # bonus already lost / not configured -> charging
+                # may use up to the hard limit), not the raw config
+                # soft target.
+                "charge_target_w": charge_cap,
                 "shaving": bool(shaving),
                 "shaving_cap_w": _effective_cap,
                 "soft_shaving": bool(
@@ -925,6 +932,22 @@ class SEUSS:
         shaving = bool(getattr(self.config, "grid_demand_peak_shaving", False))
         soc = None
         venus_min_soc = None
+        # Month peak (closed blocks) drives BOTH soft-tier gates:
+        # the shaving cap below and the charge cap -- once a block
+        # has reached the soft target the bonus is gone for the
+        # month, and throttling our own charging to the soft
+        # target would be pointless (hard limit only).
+        month_peak_w = None
+        try:
+            pc = self.power_consumption_manager.get_instance()
+            tracker = getattr(pc, "grid_demand", None)
+            if tracker is not None:
+                month_peak_w = tracker.get_status().get("month_peak_w")
+        except Exception:
+            month_peak_w = None
+        from core.griddemand import effective_charge_cap_w
+        effective_charge_target_w = effective_charge_cap_w(
+            hard, target, month_peak_w)
         # SOC cascade (example Venus 60 % / hard floor 65 % / soft
         # floor 70 %): each function drains down to the NEXT
         # boundary below its own --
@@ -980,14 +1003,6 @@ class SEUSS:
         shaving_cap_w = hard
         if shaving and bool(getattr(
                 self.config, "grid_demand_peak_soft_shaving", False)):
-            month_peak_w = None
-            try:
-                pc = self.power_consumption_manager.get_instance()
-                tracker = getattr(pc, "grid_demand", None)
-                if tracker is not None:
-                    month_peak_w = tracker.get_status().get("month_peak_w")
-            except Exception:
-                month_peak_w = None
             from core.griddemand import effective_shaving_cap_w
             shaving_cap_w = effective_shaving_cap_w(
                 hard, target, True, soc, soft_stop_floor, month_peak_w)
@@ -1010,7 +1025,8 @@ class SEUSS:
             except Exception:
                 self._demand_gate_open = False
         try:
-            essunit.set_demand_control(hard, target, shaving, shaving_cap_w)
+            essunit.set_demand_control(
+                hard, effective_charge_target_w, shaving, shaving_cap_w)
         except Exception as e:
             self.logger.log.warning(f"Grid demand control failed: {e}")
 
