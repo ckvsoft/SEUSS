@@ -215,11 +215,20 @@ class SEUSS:
                                 self.statsmanager.set_status_data("ess_unit", "soc_delay", 0)
 
             self.power_consumption_manager.update_instance(unit_config)
-            if self.ws_server:
-                power_consumption_instance = self.power_consumption_manager.get_instance()
-                if power_consumption_instance:
+            power_consumption_instance = self.power_consumption_manager.get_instance()
+            if power_consumption_instance:
+                if self.ws_server:
                     power_consumption_instance.set_ws_server(self.ws_server)
-                    power_consumption_instance.set_current_price(self.items.get_current_price(True))
+                power_consumption_instance.set_current_price(self.items.get_current_price(True))
+                # Shadow-tariff price feed for the parallel cost
+                # accounting (comparison only; None keeps last known).
+                try:
+                    _shadow = getattr(self, "_shadow_itemlist", None)
+                    if _shadow is not None:
+                        power_consumption_instance.set_shadow_current_price(
+                            _shadow.get_current_price(True))
+                except Exception:
+                    pass
 
             # if essunit is not None:
             #    essunit.get_data()

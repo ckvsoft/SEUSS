@@ -1087,6 +1087,8 @@ class SEUSSWeb:
         loss_by_hour_today = _get_dict("powerconsumption", "loss_wh_by_hour_today")
         imbalance_by_hour_today = _get_dict("powerconsumption", "imbalance_wh_by_hour_today")
         costs_by_day = _get_dict("powerconsumption", "energy_costs_by_day")
+        shadow_costs_by_day = _get_dict(
+            "powerconsumption", "energy_costs_shadow_by_day")
 
         # Skip-counter dict from the abort-condition tracking.
         skip_count_by_day = _get_dict("aborts", "skip_count_by_day")
@@ -1147,6 +1149,15 @@ class SEUSSWeb:
                 "battery_charge_wh": charge_wh,
                 "battery_discharge_wh": discharge_wh,
                 "cost_eur": costs_by_day.get(iso_date, 0),
+                # Shadow-tariff twin of cost_eur (same imports at
+                # shadow prices; None = no shadow data that day).
+                # saved = shadow - active: positive = active cheaper.
+                "shadow_cost_eur": shadow_costs_by_day.get(iso_date),
+                "saved_vs_shadow_eur": (
+                    (shadow_costs_by_day.get(iso_date) or 0)
+                    - (costs_by_day.get(iso_date, 0) or 0)
+                    if shadow_costs_by_day.get(iso_date) is not None
+                    else None),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1206,6 +1217,13 @@ class SEUSSWeb:
                 (v or 0) for k, v in (negative_price_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
+            _shadow_in_range = any(
+                isinstance(k, str) and start_iso <= k <= end_iso
+                for k in (shadow_costs_by_day or {}))
+            _cost_sum = _sum_range(costs_by_day, start_iso, end_iso)
+            _shadow_sum = (
+                _sum_range(shadow_costs_by_day, start_iso, end_iso)
+                if _shadow_in_range else None)
             return {
                 "iso": f"{start_iso} \u2192 {end_iso}",
                 "consumption_wh": _sum_range(consumption_by_day, start_iso, end_iso),
@@ -1215,7 +1233,11 @@ class SEUSSWeb:
                 "pv_est_wh": _sum_range(pv_est_by_day, start_iso, end_iso),
                 "battery_charge_wh": charge_wh,
                 "battery_discharge_wh": discharge_wh,
-                "cost_eur": _sum_range(costs_by_day, start_iso, end_iso),
+                "cost_eur": _cost_sum,
+                "shadow_cost_eur": _shadow_sum,
+                "saved_vs_shadow_eur": (
+                    _shadow_sum - _cost_sum
+                    if _shadow_sum is not None else None),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),
