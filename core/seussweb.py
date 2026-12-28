@@ -939,6 +939,7 @@ class SEUSSWeb:
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port(), base_path=self.base_path,
                         update_available=_update_available()[0], latest_version=_update_available()[1],
+                        update_button_label=("Update jetzt" if _update_available()[0] else "Nach Update suchen"),
                         instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
