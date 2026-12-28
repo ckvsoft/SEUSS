@@ -25,8 +25,8 @@
 % if update_available:
             <span class="update-note"> — Update verfügbar: {{ latest_version }}</span>
 % end
-            <button id="seuss-update-btn" type="button">{{update_button_label}}</button>
-            <span id="seuss-update-hint"></span>
+            <button id="seuss-update-btn" type="button"{{! ' disabled' if get('update_requested', False) else ''}}>{{update_button_label}}</button>
+            <span id="seuss-update-hint">% if get('update_requested', False): Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …% end</span>
             </p>
             <div class="legend-soc-container">
                 <div id="legend_svg">
@@ -419,6 +419,17 @@
                     if (crEl) crEl.textContent = d.charge_condition ? ('Charge: ' + d.charge_condition) : '';
                     var drEl = document.getElementById('discharge-reason');
                     if (drEl) drEl.textContent = d.discharge_condition ? ('Discharge: ' + d.discharge_condition) : '';
+                    var updBtnSync = document.getElementById('seuss-update-btn');
+                    var updHintSync = document.getElementById('seuss-update-hint');
+                    if (updBtnSync && updHintSync) {
+                        if (d.update_requested) {
+                            updBtnSync.disabled = true;
+                            if (!updHintSync.textContent) updHintSync.textContent = ' Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …';
+                        } else if (updHintSync.textContent.indexOf('abgeschlossen') === -1 && updHintSync.textContent.indexOf('angefordert') !== -1) {
+                            updBtnSync.disabled = false;
+                            updHintSync.textContent = '';
+                        }
+                    }
                     if (maxDischarge) {
                         var fmtLimit = function (v) {
                             if (v === null || v === undefined) return '-';
