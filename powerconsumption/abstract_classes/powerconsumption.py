@@ -826,7 +826,35 @@ class PowerConsumptionBase:
         else:
             self.statsmanager.remove_data("powerconsumption", "current_hour_grid_wh")
 
-    def save_data(self, logging=False):
+        # Resurrection guard: the persisted daily_* running totals
+        # carry NO date -- a restart on a later day used to reload
+        # yesterday's cumulative values and keep accumulating on top
+        # (observed 2026-12-28: pv_wh_by_day[2026-12-27] sealed at
+        # 6,252,095 Wh after repeated restarts in the re-import
+        # chaos). The by-day mirrors are date-keyed and flushed in
+        # the same snapshots, so initialize every running total
+        # from TODAY's mirror entry (0 when absent = new day).
+        _today_key = self._today_iso()
+        for _attr, _dict in (
+                ("daily_wh", self.consumption_wh_by_day),
+                ("daily_grid_wh", self.grid_wh_by_day),
+                ("daily_grid_export_wh", self.grid_export_wh_by_day),
+                ("daily_pv_wh", self.pv_wh_by_day),
+                ("daily_battery_charge_wh", self.battery_charge_wh_by_day),
+                ("daily_battery_discharge_wh",
+                 self.battery_discharge_wh_by_day),
+                ("daily_battery_grid_charge_cost",
+                 self.battery_grid_charge_cost_by_day),
+                ("daily_battery_avoided_cost",
+                 self.battery_avoided_cost_by_day),
+                ("daily_loss_wh", self.loss_wh_by_day),
+                ("daily_imbalance_wh", self.imbalance_wh_by_day)):
+            try:
+                setattr(self, _attr, float((_dict or {}).get(_today_key) or 0.0))
+            except Exception:
+                setattr(self, _attr, 0.0)
+
+    def save_data(self, logging=False, force=False):
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_hour", self.energy_costs_by_hour, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","energy_costs_by_day", self.energy_costs_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","energy_costs_shadow_by_hour", self.energy_costs_shadow_by_hour, save_data=False)
@@ -877,6 +905,14 @@ class PowerConsumptionBase:
             {"items": self.session_history},
         )
 
+        # Flush to disk. Non-force calls stay debounced inside
+        # StatsManager (6h); hour/day boundaries pass force=True so
+        # a restart never loses a whole day of accumulated totals
+        # (observed 2026-12-28: repeated restarts lost the morning
+        # hours and yesterday's seal because RAM state was never
+        # flushed between the debounced writes).
+        self.statsmanager.save_data(force=force)
+
         if logging:
             self.logger.log.debug("data saved.")
 
@@ -915,8 +951,9 @@ class PowerConsumptionBase:
         self.statsmanager.set_status_data("powerconsumption","daily_wh", self.daily_wh, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","hourly_wh_by_day", self.hourly_wh_by_day, save_data=False)
 
-        # Speichert die Daten
-        self.save_data()
+        # Speichert die Daten (forced: hourly boundary must reach
+        # disk -- a restart must not lose the finished hours)
+        self.save_data(force=True)
 
     def save_day(self):
         """
@@ -982,8 +1019,9 @@ class PowerConsumptionBase:
 
         # Persist all of the above (save_data writes the history dicts
         # plus the running totals; daily_wh/daily_grid_wh/etc are reset
-        # to 0 by update() right after we return).
-        self.save_data()
+        # to 0 by update() right after we return). Forced: the day
+        # seal is exactly the data a restart must not resurrect away.
+        self.save_data(force=True)
 
     def _prune_history(self):
         """
@@ -1437,7 +1475,7 @@ class PowerConsumptionBase:
             self.hourly_wh_by_day[today_iso_new] = [0] * 24
             # And persist immediately so a restart in the first few
             # minutes of the new day doesn't restore yesterday's slot.
-            self.save_data()
+            self.save_data(force=True)
 
         # Check whether a new hour has started
         if current_hour != self.current_hour:
