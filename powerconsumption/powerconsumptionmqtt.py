@@ -64,6 +64,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                                   callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
         self.client.on_message = self.on_message
         self.client.on_disconnect = self.on_disconnect
+        self.client.on_connect = self._on_connect
 
         if port == 8883:
             ssl_context = Utils.create_ssl_context(certificate)
@@ -127,6 +128,24 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     # dispatcher read that escaped its own guards) must
                     # never kill the MQTT loop thread. Log and continue.
                     self.logger.log.error(f"Power update failed: {e}", exc_info=True)
+
+    def _on_connect(self, client, userdata, flags, rc, properties=None):
+        """(Re)subscribe all data topics on every (re)connect.
+
+        loop_forever reconnects the transport by itself, but with a
+        clean session the broker has dropped the subscriptions --
+        without this, a single broker/GX restart (e.g. the weekend
+        config re-import) silently starves every realtime value
+        while the emit loop keeps sending zeros (verified live
+        2026-12-28)."""
+        if rc != 0:
+            return
+        for topic in (self.data_topics or {}).values():
+            try:
+                client.subscribe(topic)
+            except Exception as e:
+                self.logger.log.debug(
+                    f"resubscribe failed for {topic}: {e}")
 
     def on_disconnect(self, client, userdata, *args):
         """Universal disconnect callback compatible with all Paho versions"""
