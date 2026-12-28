@@ -371,7 +371,7 @@ class Conditions:
                 )
             else:
                 self.conditions_by_operation_mode["discharging"][key] = (
-                    self._make_block_active_condition(blk)
+                    self._make_block_discharge_condition(blk, future_high)
                 )
 
     def _compute_smart_discharge_allow_set(self, future_high, current_soc_wh, min_soc_wh):
@@ -3987,6 +3987,48 @@ class Conditions:
             f"Available surplus: {self.available_surplus:.2f} Wh"
         )
         return current_soc, min_soc, required
+
+    def _above_reserve_boundary(self):
+        """True while the SOC sits above the normal-discharge
+        reserve boundary (soft floor while the bonus is reachable,
+        else hard floor). No boundary configured (tariff/shaving
+        off) -> True, i.e. legacy block behaviour. Unreadable SOC
+        with an active boundary -> False (never blindly drain
+        through the reserve)."""
+        boundary_pct = self._reserve_boundary_percent()
+        if boundary_pct is None:
+            return True
+        try:
+            current_wh = float(self.essunit.get_battery_current_wh() or 0)
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+        except Exception:
+            return False
+        if full_wh <= 0:
+            return False
+        return current_wh > boundary_pct / 100.0 * full_wh
+
+    def _make_block_discharge_condition(self, blk, future_high):
+        """Block-active condition gated by the NORMAL discharge
+        permission. The per-block conditions used to fire on
+        'block active' alone, bypassing the surplus/reserve math
+        entirely -- an active highest-price block drained the pack
+        straight through the hard/soft reserve boundary (and, with
+        reserve-hold refilling to the boundary, immediately undid
+        the refill). Blocks now require the SOC to sit above the
+        reserve boundary; with reserve-hold on they additionally
+        require the full surplus permission (buffer/required
+        headroom), so charge-to-boundary and block discharge do
+        not seesaw around the boundary every cycle."""
+        def _check():
+            if not blk.is_active_now():
+                return False
+            if not self._above_reserve_boundary():
+                return False
+            if self._reserve_boundary_percent(require_hold=True) \
+                    is not None:
+                return self._calculate_discharge_conditions(future_high)
+            return True
+        return _check
 
     def _calculate_discharge_conditions(self, future_high_blocks):
         if not self.essunit:
