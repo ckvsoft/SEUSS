@@ -89,7 +89,7 @@
                     "soc_target_resume_gap_percent": "SOC-target resume gap (%)",
                     "soc_target_tolerance_percent": "SOC-target tolerance (%)",
                     # Control
-                    "setpoint_refresh_seconds": "Setpoint refresh (s)",
+                    "setpoint_refresh_seconds": "Setpoint refresh (s; 1 = realtime, allowed 1–120)",
                     "feedin_max_w": "Feed-in slider max (W)",
                     "feedin_min_soc_percent": "Feed-in min SOC (%)",
                     # Grid tariff

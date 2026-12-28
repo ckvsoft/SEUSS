@@ -172,8 +172,10 @@ class Config(Singleton):
         # setpoint override (/hub4/0/Overrides/Setpoint): SEUSS
         # re-publishes the target every N seconds while a charge
         # window is active. The override decays ~180 s after the last
-        # write; 30 s refreshes it 6x inside that TTL. Clamped to
-        # [5, 120].
+        # write; 30 s (conservative default) refreshes it 6x inside
+        # that TTL. It is a REGULATING setpoint, so sub-minute values
+        # down to 1 s (~real-time, Venus publishes ~1/s) are allowed;
+        # clamped to [1, 120] (live site uses 1).
         "setpoint_refresh_seconds": 30,
         # Manual grid feed-in (UI slider, "send W into the grid"):
         # the slider ceiling (W) -- a plain UI range, NOT a device
@@ -712,7 +714,7 @@ class Config(Singleton):
             ("soc_target_resume_gap_percent", 2.0),
             ("soc_target_tolerance_percent", 1.0),
             # Setpoint-Keeper refresh cadence (seconds), clamped to
-            # [5, 120] below.
+            # [1, 120] below.
             ("setpoint_refresh_seconds", 30),
             # Manual grid feed-in slider ceiling (W) and the SOC
             # floor (%) where an active feed-in auto-stops. Clamped
@@ -730,20 +732,18 @@ class Config(Singleton):
         # destabilise the EWMA so we silently snap them.
         self.solar_adj_ewma_alpha = max(0.0, min(1.0, self.solar_adj_ewma_alpha))
 
-        # Setpoint-Keeper cadence: clamp to [5, 120] seconds. Below 5
-        # would hammer the broker; above 120 risks outliving the
-        # ~180 s decay of the RAM override.
+        # Setpoint-Keeper cadence: clamp to [1, 120] seconds.
+        # This is a regulating RAM setpoint, not a decay timer: 1 s is
+        # effectively real-time (Venus publishes consumption ~1/s) and
+        # lets the target track house-load changes; below 1 s would
+        # hammer the broker, above 120 s risks outliving the ~180 s
+        # decay of the RAM override. The 5 s floor from 2026-10 was
+        # too coarse (observed 2026-12-28: ±80-250 W trickle swings).
         try:
             self.setpoint_refresh_seconds = float(
                 self.setpoint_refresh_seconds)
         except (AttributeError, TypeError, ValueError):
             self.setpoint_refresh_seconds = 30.0
-        # Min 1s (was 5s): house loads change in milliseconds, and
-        # the HOLD setpoint tracks the house estimate -- a 5s publish
-        # cadence left seconds-long surplus/deficit windows that the
-        # battery visibly buffered (observed 2026-12-28: ±80-250 W
-        # trickle swings at idle). Venus publishes the consumption
-        # topics about once a second, so 1s is the useful floor.
         self.setpoint_refresh_seconds = max(
             1.0, min(120.0, self.setpoint_refresh_seconds))
 
