@@ -169,6 +169,13 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     shadow_total = (
                         sum(self.energy_costs_shadow_by_hour.values())
                         if self.energy_costs_shadow_by_hour else None)
+                    # Active cost over the shadow-covered hours only
+                    # (first shadow day starts mid-day): the honest
+                    # counterpart for the saved-vs-shadow tile.
+                    shadow_covered_active = (
+                        sum(self.energy_costs_by_hour.get(h, 0) or 0
+                            for h in self.energy_costs_shadow_by_hour)
+                        if self.energy_costs_shadow_by_hour else None)
                     if shadow_total is not None:
                         self.energy_costs_shadow_by_day[
                             self._today_iso()] = shadow_total
@@ -257,6 +264,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'costs': cost,
                             'total_costs_today': total_cost,
                             'total_shadow_costs_today': shadow_total,
+                            'active_costs_shadow_hours_today': shadow_covered_active,
                             'pv': pv,
                             'pv_stale': pv_stale,
                             'pv_estimate': pv_estimate,

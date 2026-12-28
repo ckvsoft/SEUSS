@@ -1089,6 +1089,14 @@ class SEUSSWeb:
         costs_by_day = _get_dict("powerconsumption", "energy_costs_by_day")
         shadow_costs_by_day = _get_dict(
             "powerconsumption", "energy_costs_shadow_by_day")
+        # Today's per-hour cost dicts (for covered-hours comparison
+        # on the first shadow day, when the shadow feed started
+        # mid-day: active cost must then only count the hours that
+        # also have shadow data, never the full day).
+        shadow_costs_by_hour = _get_dict(
+            "powerconsumption", "energy_costs_shadow_by_hour")
+        costs_by_hour_today = _get_dict(
+            "powerconsumption", "energy_costs_by_hour")
 
         # Skip-counter dict from the abort-condition tracking.
         skip_count_by_day = _get_dict("aborts", "skip_count_by_day")
@@ -1123,6 +1131,23 @@ class SEUSSWeb:
         today_iso = date.today().isoformat()
         yesterday_iso = (date.today() - timedelta(days=1)).isoformat()
 
+        def _saved_for_day(iso_date, shadow_v, active_v):
+            """Saved-vs-shadow for one day (shadow - active), or
+            None without shadow data. For TODAY with a mid-day
+            shadow-feed start, the active side only counts the
+            hours that also have shadow data (covered hours) --
+            comparing a partial shadow day against the full active
+            day produced nonsense like -2.76 EUR (observed live
+            2026-12-28, shadow feed began ~14:50)."""
+            if shadow_v is None:
+                return None
+            if iso_date == today_iso and shadow_costs_by_hour:
+                covered_active = sum(
+                    (costs_by_hour_today.get(h, 0) or 0)
+                    for h in shadow_costs_by_hour)
+                return (shadow_v or 0) - covered_active
+            return (shadow_v or 0) - (active_v or 0)
+
         def _row_for(iso_date):
             charge_wh = battery_charge_by_day.get(iso_date, 0) or 0
             discharge_wh = battery_discharge_by_day.get(iso_date, 0) or 0
@@ -1153,11 +1178,9 @@ class SEUSSWeb:
                 # shadow prices; None = no shadow data that day).
                 # saved = shadow - active: positive = active cheaper.
                 "shadow_cost_eur": shadow_costs_by_day.get(iso_date),
-                "saved_vs_shadow_eur": (
-                    (shadow_costs_by_day.get(iso_date) or 0)
-                    - (costs_by_day.get(iso_date, 0) or 0)
-                    if shadow_costs_by_day.get(iso_date) is not None
-                    else None),
+                "saved_vs_shadow_eur": _saved_for_day(
+                    iso_date, shadow_costs_by_day.get(iso_date),
+                    costs_by_day.get(iso_date, 0) or 0),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1217,13 +1240,31 @@ class SEUSSWeb:
                 (v or 0) for k, v in (negative_price_skip_by_day or {}).items()
                 if isinstance(k, str) and start_iso <= k <= end_iso
             )
-            _shadow_in_range = any(
-                isinstance(k, str) and start_iso <= k <= end_iso
-                for k in (shadow_costs_by_day or {}))
+            _shadow_keys = [
+                k for k in (shadow_costs_by_day or {})
+                if isinstance(k, str) and start_iso <= k <= end_iso]
             _cost_sum = _sum_range(costs_by_day, start_iso, end_iso)
             _shadow_sum = (
                 _sum_range(shadow_costs_by_day, start_iso, end_iso)
-                if _shadow_in_range else None)
+                if _shadow_keys else None)
+            # Saved compares like with like: active cost only over
+            # shadow-covered days (today: covered hours only, see
+            # _saved_for_day) -- never full-range active vs partial
+            # shadow sums.
+            _saved_sum = None
+            if _shadow_sum is not None:
+                _covered_active = sum(
+                    (costs_by_day.get(k, 0) or 0)
+                    for k in _shadow_keys if k != today_iso)
+                if today_iso in _shadow_keys:
+                    if shadow_costs_by_hour:
+                        _covered_active += sum(
+                            (costs_by_hour_today.get(h, 0) or 0)
+                            for h in shadow_costs_by_hour)
+                    else:
+                        _covered_active += (
+                            costs_by_day.get(today_iso, 0) or 0)
+                _saved_sum = _shadow_sum - _covered_active
             return {
                 "iso": f"{start_iso} \u2192 {end_iso}",
                 "consumption_wh": _sum_range(consumption_by_day, start_iso, end_iso),
@@ -1235,9 +1276,7 @@ class SEUSSWeb:
                 "battery_discharge_wh": discharge_wh,
                 "cost_eur": _cost_sum,
                 "shadow_cost_eur": _shadow_sum,
-                "saved_vs_shadow_eur": (
-                    _shadow_sum - _cost_sum
-                    if _shadow_sum is not None else None),
+                "saved_vs_shadow_eur": _saved_sum,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),
