@@ -239,6 +239,15 @@ class Config(Singleton):
         # the hard floor. Set it above the hard floor for the
         # descending cascade (soft 70 > hard 65 > Venus 60).
         "grid_demand_peak_soft_shaving_min_soc_percent": 50.0,
+        # Always refill to the reserve boundary (opt-in): while on,
+        # whenever the SOC sits below the normal-discharge reserve
+        # (soft floor while the bonus is reachable, else hard
+        # floor), SEUSS charges immediately -- regardless of time
+        # and price -- until the boundary is reached again. The
+        # demand caps in the keeper still apply. Default off: the
+        # reserve then only stops the discharge, refill happens via
+        # the normal price windows / PV.
+        "grid_demand_reserve_hold": False,
         # Grid work price (ct/kWh): the per-kWh energy component of the
         # network fee, plus the zone discount (%) and the two Austrian
         # low-price windows SNAP (Apr-Sep, 10-16h) and WiNAP (Oct-Mar,
@@ -534,6 +543,7 @@ class Config(Singleton):
             self.grid_demand_peak_shaving_min_soc_percent = 30.0
             self.grid_demand_peak_soft_shaving = False
             self.grid_demand_peak_soft_shaving_min_soc_percent = 50.0
+            self.grid_demand_reserve_hold = False
             self.grid_work_price_ct = 0.0
             self.grid_zone_discount_percent = 20.0
             self.grid_zone_snap_enabled = True
@@ -613,6 +623,7 @@ class Config(Singleton):
             ("grid_tariff_enabled", False),
             ("grid_demand_peak_shaving", False),
             ("grid_demand_peak_soft_shaving", False),
+            ("grid_demand_reserve_hold", False),
             ("grid_zone_snap_enabled", True),
             ("grid_zone_winap_enabled", True),
         ):
