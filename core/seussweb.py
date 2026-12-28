@@ -134,6 +134,10 @@ class SEUSSWeb:
         self.config = Config()
         self.logger = CustomLogger()
         self.market_items = Itemlist()
+        # Shadow tariff item list (comparison only, display ghost
+        # bars in the chart + /api/prices averages). Set by
+        # seusscore per market run; None = feature off.
+        self.shadow_market_items = None
         self.fee = ""
         # RAM-only mirror of the last control decision + battery state,
         # updated by seusscore every evaluation cycle. Deliberately NOT
@@ -280,6 +284,36 @@ class SEUSSWeb:
              if entry.get('name', '').lower() == self.market_items.current_market_name.lower()),
             ""
         )
+
+    def set_shadow_item_list(self, items):
+        """Shadow tariff items from seusscore (comparison only --
+        never used for control decisions, only chart ghost bars
+        and the /api/prices shadow averages)."""
+        self.shadow_market_items = items
+
+    def _shadow_hour_averages(self, target_date):
+        """{hour: avg ct/kWh} of the shadow tariff for target_date,
+        or {} when no shadow list / no data. Also returns the
+        shadow market display name (second tuple element)."""
+        items = getattr(self, "shadow_market_items", None)
+        if items is None:
+            return {}, None
+        try:
+            if not items.get_current_list():
+                return {}, None
+            q_prices = Itemlist.get_quarter_prices(
+                items.get_current_list(), target_date)
+            by_hour = {}
+            for (hour, _q), price in q_prices.items():
+                by_hour.setdefault(hour, []).append(price)
+            averages = {
+                h: sum(v) / len(v) for h, v in by_hour.items() if v}
+            name = (getattr(items, "current_market_name", None)
+                    or str(getattr(self.config, "shadow_market", "") or "")
+                    or None)
+            return averages, name
+        except Exception:
+            return {}, None
 
     def set_feedin_control(self, fn):
         """Called by seusscore at startup: registers the callable
@@ -598,6 +632,33 @@ class SEUSSWeb:
         current_price = self.market_items.get_current_price(convert=True)
         avg_today, avg_tomorrow = self.market_items.get_average_price_by_date(True)
 
+        # Shadow tariff (comparison only): unweighted daily averages
+        # + hourly curves of the inactive second tariff, so external
+        # displays can show "spot would have cost X vs your zone Y".
+        shadow_market_name = None
+        shadow_avg_today = shadow_avg_tomorrow = None
+        shadow_prices_today = shadow_prices_tomorrow = {}
+        _shadow_items = getattr(self, "shadow_market_items", None)
+        if _shadow_items is not None:
+            try:
+                if _shadow_items.get_current_list():
+                    shadow_market_name = (
+                        getattr(_shadow_items, "current_market_name", None)
+                        or str(getattr(self.config, "shadow_market", "") or "")
+                        or None)
+                    shadow_avg_today, shadow_avg_tomorrow = \
+                        _shadow_items.get_average_price_by_date(True)
+                    _s_today, _, _s_tomorrow, _ = \
+                        Itemlist.get_price_hour_lists(
+                            _shadow_items.get_current_list())
+                    shadow_prices_today = {
+                        str(h): v for h, v in sorted(_s_today.items())}
+                    shadow_prices_tomorrow = {
+                        str(h): v for h, v in sorted(_s_tomorrow.items())}
+            except Exception:
+                shadow_market_name = None
+                shadow_prices_today = shadow_prices_tomorrow = {}
+
         # Hourly price curves (dict hour -> avg cent) for the UI chart.
         data, _, next_data, _ = Itemlist.get_price_hour_lists(
             self.market_items.get_current_list()
@@ -694,6 +755,14 @@ class SEUSSWeb:
             "zone_today": zone_today,
             "zone_tomorrow": zone_tomorrow,
             "market": getattr(self.market_items, "current_market_name", None),
+            # Shadow tariff (comparison only; None when off/no data).
+            # Averages are UNWEIGHTED daily means of hourly prices --
+            # a hint, not a bill simulation (no consumption weighting).
+            "shadow_market": shadow_market_name,
+            "shadow_avg_today": shadow_avg_today,
+            "shadow_avg_tomorrow": shadow_avg_tomorrow,
+            "shadow_prices_today": shadow_prices_today,
+            "shadow_prices_tomorrow": shadow_prices_tomorrow,
             "timestamp": datetime.now().astimezone().isoformat(),
         })
 
@@ -2543,7 +2612,16 @@ class SEUSSWeb:
         # child -- browsers render this as a hover tooltip showing the
         # individual quarter prices, so the user can see what's behind
         # the hourly average.
-        slice_width = (width - 3) / 4.0  # leave 3px gap between hour groups
+        # Shadow tariff (comparison only): hourly averages drawn as
+        # offset ghost bars BEHIND the main bars -- shifted right so
+        # a strip (and any height above the main bar) stays visible:
+        # ghost taller than the bar = spot dearer, shorter = cheaper.
+        # While a shadow is active the main bar shrinks to 24px so
+        # the offset strip is wide enough to read.
+        shadow_hour_avg, shadow_name = self._shadow_hour_averages(
+            target_date)
+        main_bar_w = (width - 3) if not shadow_hour_avg else 24
+        slice_width = main_bar_w / 4.0  # leave 3px gap between hour groups
         # SOC-target stop: when active this cycle (charge condition
         # "SOC target reached"), SEUSS cancels the day's remaining
         # planned charging quarters -- the chart must not keep showing
@@ -2579,6 +2657,21 @@ class SEUSSWeb:
             else:
                 height = factor
                 y = baseline_y - height
+
+            # Shadow ghost bar for this hour (drawn FIRST, behind the
+            # main slices; offset +10px so its right strip and any
+            # overflow above the main bar stay visible).
+            shadow_svg = ""
+            if hour in shadow_hour_avg:
+                _sp = shadow_hour_avg[hour]
+                _sh = (abs(_sp) + 1) * factor
+                _sy = baseline_y - _sh if _sp >= 0 else baseline_y
+                shadow_svg = (
+                    f'<rect x="{hour * width + 10}" y="{_sy}" '
+                    f'width="{width - 3}" height="{_sh}" '
+                    f'fill="rgba(77,163,255,0.10)" stroke="#4da3ff" '
+                    f'stroke-width="1.5" stroke-dasharray="4,2"/>'
+                )
 
             # Track slice colors so we can pick a "dominant" colour for
             # the hour as a whole. The price label is rendered in that
@@ -2708,7 +2801,7 @@ class SEUSSWeb:
             # Hour-bar outline (drawn over the 4 slices)
             outline_svg = (
                 f'<rect x="{hour * width}" y="{y}" '
-                f'width="{width - 3}" height="{height}" '
+                f'width="{main_bar_w}" height="{height}" '
                 f'fill="none" stroke="#000" stroke-width="1"/>'
             )
 
@@ -2726,6 +2819,15 @@ class SEUSSWeb:
                     label = f"{qprice:.2f}"
                 tooltip_parts.append(f"{hour:02d}:{q*15:02d} = {label}")
             tooltip_text = " | ".join(tooltip_parts) + " ct/kWh"
+            if hour in shadow_hour_avg:
+                _sp = shadow_hour_avg[hour]
+                if price is not None:
+                    tooltip_text += (
+                        f" || Shadow ({shadow_name}): {_sp:.2f} ct/kWh"
+                        f" (delta {_sp - price:+.2f})")
+                else:
+                    tooltip_text += (
+                        f" || Shadow ({shadow_name}): {_sp:.2f} ct/kWh")
             # XML-escape the tooltip just in case (no expected entities,
             # but better safe).
             tooltip_text = (tooltip_text
@@ -2736,7 +2838,7 @@ class SEUSSWeb:
             # Wrap slices + outline in a group with a title for hover.
             svg += (
                 f'<g><title>{tooltip_text}</title>'
-                f'{slice_svg}{outline_svg}</g>'
+                f'{shadow_svg}{slice_svg}{outline_svg}</g>'
             )
 
             # Hour label at baseline. Uses CSS class "chart-text" so the
@@ -3096,7 +3198,19 @@ class SEUSSWeb:
                      and getattr(self.config, "grid_zone_snap_enabled", True)),
             ) if enabled
         )
-        legend_height = 280 + 28 * zone_rows
+        # Shadow-tariff swatch row (comparison ghost bars).
+        _shadow_items = getattr(self, "shadow_market_items", None)
+        _shadow_name = None
+        shadow_rows = 0
+        try:
+            if _shadow_items is not None and _shadow_items.get_current_list():
+                shadow_rows = 1
+                _shadow_name = (
+                    getattr(_shadow_items, "current_market_name", None)
+                    or str(getattr(self.config, "shadow_market", "") or ""))
+        except Exception:
+            shadow_rows = 0
+        legend_height = 280 + 28 * zone_rows + 28 * shadow_rows
 
         # Legend dimensions: enough room for 7 entries + market line.
         legend_svg = (
@@ -3202,6 +3316,19 @@ class SEUSSWeb:
                     f'class="chart-text">{label}</text>'
                 )
 
+        # Shadow tariff swatch (dashed blue ghost bars behind the
+        # main bars, offset right; comparison only, never steers).
+        if shadow_rows:
+            _sy = 248 + 28 * zone_rows
+            legend_svg += (
+                f'<rect x="10" y="{_sy}" width="20" height="14" '
+                f'fill="rgba(77,163,255,0.10)" stroke="#4da3ff" '
+                f'stroke-width="1.5" stroke-dasharray="4,2"/>'
+                f'<text x="40" y="{_sy + 12}" font-size="12" '
+                f'class="chart-text">Shadow tariff ({_shadow_name}, '
+                f'comparison only)</text>'
+            )
+
         # Active market data source (RAM attributes of the itemlist --
         # shows which feed the chart data came from).
         try:
@@ -3215,7 +3342,7 @@ class SEUSSWeb:
             legend_svg += (
                 '<text x="10" y="%d" font-size="12" '
                 f'class="chart-text">{market_line}</text>'
-                % (258 + 28 * zone_rows)
+                % (258 + 28 * zone_rows + 28 * shadow_rows)
             )
 
         legend_svg += "</svg>"

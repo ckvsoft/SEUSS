@@ -371,6 +371,13 @@ class Config(Singleton):
                 "enabled": False
             }
         ],
+        # Shadow tariff for comparison only (empty = off): name of a
+        # markets[] entry loaded in parallel purely for DISPLAY --
+        # e.g. a spot-market provider next to an active zone tariff,
+        # drawn as offset ghost bars behind the chart bars so a
+        # cheaper spot hour is visible at a glance. Never steers
+        # charging/discharging; a dead feed just hides the shadow.
+        "shadow_market": "",
         "markets": [
             {
                 "name": "Awattar",
@@ -478,6 +485,7 @@ class Config(Singleton):
             self.log_file_path = ""
             self.log_level = "INFO"
             self.failback_market = ""
+            self.shadow_market = ""
             self.config_data = {}
             self.markets = []
             self.pv_panels = []
@@ -778,6 +786,8 @@ class Config(Singleton):
 
         self.markets = config_data.get("markets", [])
         self.failback_market = config_data.get("failback_market", "")
+        self.shadow_market = str(
+            config_data.get("shadow_market", "") or "").strip()
 
         self.ess_units = config_data.get("ess_unit", [])
         # Device family per ESS unit: "vebus" (MultiPlus/Quattro,

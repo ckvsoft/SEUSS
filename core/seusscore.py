@@ -99,7 +99,49 @@ class SEUSS:
     def run_markets(self):
         self.items = self.update_items()
         self.seuss_web.set_item_list(self.items)
+        # Shadow tariff (comparison only, e.g. spot next to an active
+        # zone tariff): load the configured shadow market in parallel
+        # and hand it to the web layer for the chart ghost bars. Never
+        # touches the control item list above; a failed load keeps
+        # the previous shadow data (or none).
+        shadow_items = self._load_shadow_items()
+        if shadow_items is not None:
+            self.seuss_web.set_shadow_item_list(shadow_items)
         self.run_essunit()
+
+    def _load_shadow_items(self):
+        """Load the configured shadow market (config.shadow_market =
+        a markets[] entry name; empty = off) as a display-only item
+        list. Returns None when off or on any failure -- the chart
+        then simply draws without shadow bars."""
+        name = str(getattr(self.config, "shadow_market", "") or "").strip()
+        if not name:
+            return None
+        try:
+            info = self.config.get_market_info(name)
+            if not info:
+                self.logger.log.warning(
+                    f"Shadow market '{name}' not found in markets -- "
+                    f"shadow tariff off.")
+                return None
+            loader = GenericLoaderFactory.create_loader("spotmarket", info)
+            items = Itemlist.create_item_list(
+                loader.load_data(self.config.use_second_day))
+            if not items.get_current_list():
+                self.logger.log.warning(
+                    f"Shadow market '{name}' delivered no prices -- "
+                    f"keeping previous shadow data (if any).")
+                return None
+            # Same hourly-collapse the active tariff gets, so the
+            # comparison matches how that contract would bill.
+            if getattr(self.config, "tariff_resolution", "hourly") == "hourly":
+                Itemlist._collapse_quarters_to_hourly_average(items)
+            items.current_market_name = name
+            return items
+        except Exception as e:
+            self.logger.log.warning(
+                f"Shadow market '{name}' load failed: {e}")
+            return None
 
     def run_essunit(self):
         essunit = self.initialize_essunit()
