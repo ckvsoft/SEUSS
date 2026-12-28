@@ -16,6 +16,10 @@ services:
     image: seuss:local
     container_name: seuss
     restart: unless-stopped
+    # Grace period before Docker SIGKILLs on stop/recreate: the
+    # graceful handler force-flushes status.json first (seconds),
+    # 30s leaves headroom for slow MQTT disconnects afterwards.
+    stop_grace_period: 30s
     environment:
       TZ: ${TZ:-Europe/Vienna}
       # Statistics/status in the persistent state volume (survives

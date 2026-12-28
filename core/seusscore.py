@@ -1252,8 +1252,13 @@ class SEUSS:
         print(f"Program will be terminated... signal: {signum}")
         self.logger.log.info(f"Program will be terminated... signal: {signum}")
 
-        self.power_consumption_manager.stop_instance()
+        # Persist FIRST: stop_instance() can hang (MQTT disconnect),
+        # and Docker SIGKILLs after the grace period -- the forced
+        # flush must already be on disk by then (observed 2026-12-28:
+        # repeated deploys lost the unflushed RAM day state because
+        # the shutdown save sat behind stop_instance()).
         self.statsmanager.save_data(force=True)
+        self.power_consumption_manager.stop_instance()
         self.ws_server.stop()
         self.seuss_web.stop()
         self.svs_thread_stop_flag.set()
