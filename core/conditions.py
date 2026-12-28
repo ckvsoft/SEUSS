@@ -3840,12 +3840,74 @@ class Conditions:
             f"(reference day {ref_day or 'flat average'})")
         return required
 
+    def _shaving_reserve_min_wh(self):
+        """SOC floor (Wh) the economic discharge must preserve for
+        peak shaving, or 0 when shaving is not configured/active.
+
+        The shaving floors (hard tier, and the soft tier while the
+        monthly bonus is still reachable) only ever gated the
+        shaving discharge itself -- the normal economic discharge
+        balanced against the Venus minimum only and routinely
+        drained the pack below them (verified live: SOC 61 % at a
+        65 % hard floor, shaving long since disarmed). Reserving
+        the floor here makes the tiers actually available when a
+        peak arrives. Effective floors fold the Venus minimum in
+        (max of config and Venus), exactly like the keeper side."""
+        try:
+            cfg = self.config
+            if not bool(getattr(cfg, "grid_tariff_enabled", False)):
+                return 0.0
+            if not bool(getattr(cfg, "grid_demand_peak_shaving", False)):
+                return 0.0
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+            if full_wh <= 0:
+                return 0.0
+            venus_min_pct = None
+            try:
+                venus_min_pct = self.essunit.get_battery_minimum_soc_limit()
+            except Exception:
+                venus_min_pct = None
+            from core.griddemand import effective_soc_floor
+            hard_floor = effective_soc_floor(
+                float(getattr(
+                    cfg, "grid_demand_peak_shaving_min_soc_percent", 30.0)
+                    or 30.0),
+                venus_min_pct)
+            reserve_pct = hard_floor
+            # Soft tier reserve only while the bonus is still
+            # reachable this month (closed-block peak below target).
+            target_w = float(getattr(
+                cfg, "grid_demand_peak_target_w", 0.0) or 0.0)
+            if (bool(getattr(cfg, "grid_demand_peak_soft_shaving", False))
+                    and target_w > 0):
+                month_peak_w = None
+                try:
+                    month_peak_w = float(
+                        self.statsmanager.get_data(
+                            "griddemand", "month_peak_w") or 0.0)
+                except Exception:
+                    month_peak_w = None
+                if month_peak_w is not None and month_peak_w < target_w:
+                    soft_floor = effective_soc_floor(
+                        float(getattr(
+                            cfg,
+                            "grid_demand_peak_soft_shaving_min_soc_percent",
+                            50.0) or 50.0),
+                        venus_min_pct)
+                    reserve_pct = max(reserve_pct, soft_floor)
+            return reserve_pct / 100.0 * full_wh
+        except Exception:
+            return 0.0
+
     def _calculate_available_surplus(self, future_high_blocks):
         if not self.essunit:
             self.available_surplus = 0
             return 0, 0, 0
         current_soc = self.essunit.get_battery_current_wh() or 0
         min_soc = self.essunit.get_battery_min_wh() or 0
+        # Preserve the peak-shaving reserve: economic discharge may
+        # not eat the SOC the shaving tiers need to stay armed.
+        min_soc = max(min_soc, self._shaving_reserve_min_wh())
         required = self._calculate_required_capacity(future_high_blocks)
         buffer = 0.10 * current_soc
         self.available_surplus = max(
@@ -3861,6 +3923,7 @@ class Conditions:
             return False
         current_soc = self.essunit.get_battery_current_wh() or 0
         min_soc = self.essunit.get_battery_min_wh() or 0
+        min_soc = max(min_soc, self._shaving_reserve_min_wh())
         required = self._calculate_required_capacity(future_high_blocks)
 
         if future_high_blocks:
