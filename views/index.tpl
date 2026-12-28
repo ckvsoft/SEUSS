@@ -473,6 +473,7 @@
 
         var updBtn = document.getElementById('seuss-update-btn');
         if (updBtn) {
+            var CURRENT_VERSION = '{{version}}';
             updBtn.addEventListener('click', function () {
                 var hint = document.getElementById('seuss-update-hint');
                 updBtn.disabled = true;
@@ -481,7 +482,26 @@
                     .then(function (r) { return r.json(); })
                     .then(function (d) {
                         if (d.status === 'queued') {
-                            if (hint) hint.textContent = ' Update angefordert – wird auf dem Host ausgefuehrt, Seite ist kurz nicht erreichbar.';
+                            if (hint) hint.textContent = ' Update angefordert – wird in Kuerze auf dem Host ausgefuehrt …';
+                            var tries = 0;
+                            var timer = setInterval(function () {
+                                tries++;
+                                fetch('{{base_path}}/api/battery')
+                                    .then(function (r) { return r.json(); })
+                                    .then(function (bd) {
+                                        if (bd && bd.version && bd.version !== CURRENT_VERSION) {
+                                            clearInterval(timer);
+                                            if (hint) hint.textContent = ' Update abgeschlossen (' + bd.version + ') – Seite wird neu geladen …';
+                                            setTimeout(function () { location.reload(); }, 1500);
+                                        }
+                                    })
+                                    .catch(function () { /* Container startet neu - weiter warten */ });
+                                if (tries >= 60) {
+                                    clearInterval(timer);
+                                    if (hint) hint.textContent = ' Update dauert laenger als erwartet – bitte Seite neu laden und Version pruefen.';
+                                    updBtn.disabled = false;
+                                }
+                            }, 5000);
                         } else if (d.status === 'current') {
                             if (hint) hint.textContent = ' Bereits aktuell (' + (d.latest_version || '') + ').';
                             updBtn.disabled = false;
