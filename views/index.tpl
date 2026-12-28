@@ -420,9 +420,9 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
                 .then(function (r) { return r.json(); })
                 .then(function (d) {
                     var crEl = document.getElementById('charge-reason');
-                    if (crEl) crEl.textContent = d.charge_condition ? ('Charge: ' + d.charge_condition) : '';
+                    if (crEl) crEl.textContent = 'Charge: ' + (d.charge_condition || (d.state === 'charging' ? 'active' : 'idle'));
                     var drEl = document.getElementById('discharge-reason');
-                    if (drEl) drEl.textContent = d.discharge_condition ? ('Discharge: ' + d.discharge_condition) : '';
+                    if (drEl) drEl.textContent = 'Discharge: ' + (d.discharge_condition || (d.state === 'discharging' ? 'active' : 'idle'));
                     var updBtnSync = document.getElementById('seuss-update-btn');
                     var updHintSync = document.getElementById('seuss-update-hint');
                     if (updBtnSync && updHintSync) {
