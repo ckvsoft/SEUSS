@@ -457,7 +457,7 @@
                     if (cc) {
                         var capTxt = '';
                         if (gd.soft_shaving) capTxt = 'Soft shaving cap: ' + gdFmtKw(gd.shaving_cap_w) + ' (hard limit ' + gdFmtKw(gd.hard_limit_w) + ')';
-                        else if (gd.shaving) capTxt = 'Shaving to hard limit: ' + gdFmtKw(gd.hard_limit_w);
+                        else if (gd.shaving) capTxt = 'Shaving armed (hard tier)';
                         else if (gd.charge_target_w) capTxt = 'Soft charge cap: ' + gdFmtKw(gd.charge_target_w);
                         cc.textContent = capTxt;
                         cc.style.display = capTxt ? '' : 'none';
