@@ -179,7 +179,11 @@ class SetpointKeeper:
                 Config(), "setpoint_refresh_seconds", self.REFRESH_DEFAULT_S))
         except Exception:
             refresh = float(self.REFRESH_DEFAULT_S)
-        self.refresh_s = max(5.0, refresh)
+        # Min 1s (was 5s): core/config.py allows 1..120s since dfc9919
+        # and live config sets 1s; the old 5s floor here silently
+        # capped the RAM setpoint cadence, so house-load tracking in
+        # CHARGE/HOLD/shaving lagged real load changes by seconds.
+        self.refresh_s = max(1.0, refresh)
 
         self._write_topic = self._write_topic_for(
             self.unit_id, self.device_type)
