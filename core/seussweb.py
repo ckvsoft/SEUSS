@@ -2124,6 +2124,41 @@ class SEUSSWeb:
         response.headers['Content-Disposition'] = f'attachment; {zip_file_name}'
         return static_file(zip_file_name, root=directory_path, download=True)
 
+    # Demand-limiter SOC boundaries: neither may ever sit below
+    # the Venus ESS minimum (known live from the ess-state mirror).
+    # The runtime already folds config+Venus together, but a value
+    # below Venus entered in the editor would be silently dead --
+    # so the setting itself is raised to the Venus minimum on save
+    # and the editor shows a hint with the current Venus value.
+    GRID_SOC_BOUNDARY_KEYS = (
+        "grid_demand_peak_shaving_min_soc_percent",
+        "grid_demand_peak_soft_shaving_min_soc_percent")
+
+    def _venus_min_soc_percent(self):
+        try:
+            value = float((self._ess_state or {}).get("min_soc_percent"))
+        except (TypeError, ValueError):
+            return None
+        return value if 0.0 <= value <= 100.0 else None
+
+    def _clamp_grid_soc_boundaries(self, config):
+        venus_min = self._venus_min_soc_percent()
+        if venus_min is None or not isinstance(config, dict):
+            return config
+        for key in self.GRID_SOC_BOUNDARY_KEYS:
+            try:
+                value = float(config.get(key))
+            except (TypeError, ValueError):
+                continue
+            if value < venus_min:
+                config[key] = venus_min
+                self.logger.log.warning(
+                    f"grid SOC boundary {key}={value} is below the "
+                    f"Venus minimum {venus_min} % -- raised to "
+                    f"{venus_min} % (a boundary below the Venus "
+                    f"minimum can never take effect).")
+        return config
+
     def editor(self):
         tooltips = {}
         try:
@@ -2170,6 +2205,7 @@ class SEUSSWeb:
         json_object = json.dumps(config, indent=2)
         return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         economic_mode=economic_mode,
+                        venus_min_soc_percent=self._venus_min_soc_percent(),
                         root=self.view_path)
 
     def check_is_online(self):
@@ -2245,6 +2281,11 @@ class SEUSSWeb:
                     new_config[key] = value
                 else:
                     self.logger.log.debug(f"Invalid key format - {key}")
+
+        # Never below the Venus minimum: raise the demand-limiter
+        # SOC boundaries on save (with a warning log line); the
+        # editor shows the current Venus value as a hint.
+        self._clamp_grid_soc_boundaries(new_config)
 
         self.logger.log.debug(new_config)
 

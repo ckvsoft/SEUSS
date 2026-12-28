@@ -304,6 +304,10 @@
 
                 <details class="cfg-section" id="cfg-grid">
                     <summary>Grid Tariff</summary>
+                    % venus_min_hint = get('venus_min_soc_percent', None)
+                    % if venus_min_hint is not None:
+                        <p><strong>Hint:</strong> Venus minimum SOC is currently {{ '%g' % venus_min_hint }}%. The two SOC boundaries below (hard/soft) can never go below it — a lower entry is raised to {{ '%g' % venus_min_hint }}% when saved, because the Venus minimum is the pack's hard discharge stop.</p>
+                    % end
                     % for key in grid_keys:
                         % if key in config:
                             <%
@@ -317,6 +321,9 @@
                             else:
                                 title = ''
                                 additional = ''
+                            end
+                            if venus_min_hint is not None and key in ("grid_demand_peak_shaving_min_soc_percent", "grid_demand_peak_soft_shaving_min_soc_percent"):
+                                title = (title + ' ' if title else '') + f"Venus minimum SOC currently {venus_min_hint:g}%; entries below it are raised to it on save."
                             end
                             %>
                             <label class="tooltip" for="{{ key }}" title="{{ title }}">{{ label }}{{ additional }}</label>
