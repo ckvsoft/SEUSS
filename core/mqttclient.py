@@ -92,7 +92,26 @@ class PvInverterResults(MqttResult):
     def get_forward_kwh(self, device_id):
         pi = self.get_value(device_id, 'PI')
         forward = self.get_value(device_id, 'Ac/Energy/Forward')
-        if forward is None:
+        # Venus dbus-opendtu publishes {"value": null} whenever an
+        # inverter is unreachable (radio rx_fail_nothing). get_value()
+        # maps null to 0.0, so subtracting the persisted forward_start
+        # from that fake zero produced ~-6.25 MWh "yield today" and
+        # -1.47 Mio % solar hour performance (observed 28.12.2026).
+        # Treat null / non-positive counters as "not available": return
+        # 0.0 WITHOUT committing a new forward_start and WITHOUT
+        # subtracting the old one. Authoritative PV stats come from the
+        # GX-bus integration (PowerConsumption.daily_pv_wh) and are
+        # unaffected by this guard.
+        try:
+            forward_num = float(forward) if forward is not None else None
+        except (TypeError, ValueError):
+            forward_num = None
+        if forward_num is None or forward_num <= 0.0:
+            self.logger.log.warning(
+                f"PV/grid meter {device_id}: Ac/Energy/Forward unavailable "
+                f"({forward}) -- skipping today's counter delta, keeping "
+                f"persisted forward_start."
+            )
             return 0.0
 
         custom_name = self.get_value(device_id, 'CustomName')
@@ -119,15 +138,15 @@ class PvInverterResults(MqttResult):
         prior_start = stats_manager_instance.get_data(
             "pvinverters", f"{custom_name}_forward_start"
         )
-        if prior_start is not None and forward == prior_start:
+        if prior_start is not None and forward_num == prior_start:
             self.logger.log.debug(
                 f"PV inverter {custom_name}: MQTT forward value "
-                f"({forward}) matches persisted forward_start exactly "
+                f"({forward_num}) matches persisted forward_start exactly "
                 f"-- treating as stale tick, deferring daily reset."
             )
             return 0.0
 
-        stats_manager_instance.insert_new_daily_status_data("pvinverters", f"{custom_name}_forward_start", forward)
+        stats_manager_instance.insert_new_daily_status_data("pvinverters", f"{custom_name}_forward_start", forward_num)
         forward_start = stats_manager_instance.get_data("pvinverters", f"{custom_name}_forward_start")
         # Defensive: if insert_new_daily_status_data failed to commit
         # (e.g. value was invalid, or the pvinverters group got mangled),
@@ -143,9 +162,8 @@ class PvInverterResults(MqttResult):
                 f"to current MQTT value, today's yield will start "
                 f"counting from now."
             )
-            forward_start = forward
-        forward = forward - forward_start
-        return float(forward * pi)
+            forward_start = forward_num
+        return float((forward_num - forward_start) * pi)
 
     def get_value(self, device_id, key, default=0.0):
         if device_id in self.inverters and key in self.inverters[device_id]:
