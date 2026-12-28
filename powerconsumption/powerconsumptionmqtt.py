@@ -166,7 +166,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                     self.energy_costs_by_day[self._today_iso()] = total_cost
                     # Shadow twin (comparison only): mirror today's
                     # running shadow total like the active cost above.
-                    shadow_total = (
+                    partial_shadow_total = (
                         sum(self.energy_costs_shadow_by_hour.values())
                         if self.energy_costs_shadow_by_hour else None)
                     # Active cost over the shadow-covered hours only
@@ -176,9 +176,20 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                         sum(self.energy_costs_by_hour.get(h, 0) or 0
                             for h in self.energy_costs_shadow_by_hour)
                         if self.energy_costs_shadow_by_hour else None)
-                    if shadow_total is not None:
+                    if partial_shadow_total is not None:
                         self.energy_costs_shadow_by_day[
-                            self._today_iso()] = shadow_total
+                            self._today_iso()] = partial_shadow_total
+                    # Today-so-far FULL shadow cost, retrocomputed
+                    # over all hours with active cost data (both
+                    # price curves for today are known): this is the
+                    # "what would today-so-far have cost at the shadow
+                    # tariff" number, comparable to Grid Cost today.
+                    retro_shadow_total = (
+                        self.retro_shadow_cost_today_cents())
+                    shadow_total = (
+                        retro_shadow_total
+                        if retro_shadow_total is not None
+                        else partial_shadow_total)
 
                     pv = self.handler.get_power("PV_POWER") or 0
 
@@ -264,6 +275,7 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'costs': cost,
                             'total_costs_today': total_cost,
                             'total_shadow_costs_today': shadow_total,
+                            'shadow_today_retro': retro_shadow_total is not None,
                             'active_costs_shadow_hours_today': shadow_covered_active,
                             'pv': pv,
                             'pv_stale': pv_stale,

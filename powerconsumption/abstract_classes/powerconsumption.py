@@ -360,6 +360,14 @@ class PowerConsumptionBase:
         # fed -> no shadow costs accumulate. Fed by seusscore from
         # the shadow item list each cycle.
         self.current_shadow_price = None
+        # Today's full hourly price curves (fed by seusscore each
+        # cycle) for the retroactive today-so-far shadow cost: the
+        # shadow FEED may have started mid-day, but both tariffs'
+        # prices for all of today are known, and the active per-hour
+        # costs are stored -- so today's shadow cost can be computed
+        # for the WHOLE day-so-far, matching Grid Cost today-so-far.
+        self.active_hourly_prices_today = None
+        self.shadow_hourly_prices_today = None
 
         self.hourly_wh = 0          # Consumption for the current hour in kWh
         self.hour_grid_wh = 0
@@ -500,6 +508,49 @@ class PowerConsumptionBase:
         # "now"); stays None until the shadow feed delivers once.
         if current_price is not None:
             self.current_shadow_price = current_price
+
+    def set_hourly_prices_today(self, active_prices, shadow_prices):
+        """Feed today's full hourly price curves ({hour: ct/kWh})
+        for the retroactive shadow-cost computation. Either dict
+        may be None (feed unavailable) -- the retro value then
+        stays unavailable and callers fall back to covered-period
+        sums."""
+        if isinstance(active_prices, dict) and active_prices:
+            self.active_hourly_prices_today = {
+                int(h): float(p) for h, p in active_prices.items()
+                if p is not None}
+        if isinstance(shadow_prices, dict) and shadow_prices:
+            self.shadow_hourly_prices_today = {
+                int(h): float(p) for h, p in shadow_prices.items()
+                if p is not None}
+
+    def retro_shadow_cost_today_cents(self):
+        """Today-so-far shadow cost (cents) recomputed over ALL
+        hours with active cost data: sum_h active_cost_h *
+        (shadow_price_h / active_price_h). The active per-hour
+        costs already encode the grid kWh per hour, so this values
+        the SAME imports at shadow prices for the full day-so-far
+        -- comparable to Grid Cost today-so-far, unlike the
+        feed-start partial sum. None when either price curve is
+        missing."""
+        act_p = self.active_hourly_prices_today
+        sh_p = self.shadow_hourly_prices_today
+        if not act_p or not sh_p or not self.energy_costs_by_hour:
+            return None
+        total = 0.0
+        seen = False
+        for h_str, cost_c in self.energy_costs_by_hour.items():
+            try:
+                h = int(h_str)
+                ap = act_p.get(h)
+                sp = sh_p.get(h)
+                if ap is None or sp is None or ap <= 0:
+                    continue
+                total += (cost_c or 0) * (sp / ap)
+                seen = True
+            except (TypeError, ValueError):
+                continue
+        return total if seen else None
 
     @staticmethod
     def _today_iso():

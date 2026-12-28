@@ -1183,12 +1183,20 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                             tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
                             tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
                         }
-                        // Grid Cost tile switches to covered scope
-                        // (full-range total stays in the sub-line).
+                        // Grid Cost tile scope: with retrocomputed
+                        // full today-so-far shadow costs the covered
+                        // scope IS the full day -- show the full-range
+                        // value (already set above) under the plain
+                        // label; without retro, covered-hours scope.
                         const tileCostLive = document.getElementById('tile-cost');
                         const tileCostLabelLive = document.getElementById('tile-cost-label');
                         const tileCostFullLive = document.getElementById('tile-cost-full');
-                        if (tileCostLive && typeof data.active_costs_shadow_hours_today === 'number') {
+                        if (tileCostLive && data.shadow_today_retro) {
+                            tileCostLive.textContent = (data.total_costs_today / 100.0).toFixed(4);
+                            tileCostLive.setAttribute('title', data.total_costs_today.toFixed(4) + ' \u00a2');
+                            if (tileCostLabelLive) tileCostLabelLive.textContent = 'Grid Cost';
+                            if (tileCostFullLive) tileCostFullLive.textContent = '';
+                        } else if (tileCostLive && typeof data.active_costs_shadow_hours_today === 'number') {
                             tileCostLive.textContent = (data.active_costs_shadow_hours_today / 100.0).toFixed(4);
                             tileCostLive.setAttribute('title', data.active_costs_shadow_hours_today.toFixed(4) + ' \u00a2 (covered period)');
                             if (tileCostLabelLive) tileCostLabelLive.textContent = 'Grid Cost (covered)';
@@ -1197,9 +1205,11 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                             }
                         }
                         if (tileSavedShadow && typeof data.total_costs_today === 'number') {
-                            const coveredActive = (typeof data.active_costs_shadow_hours_today === 'number')
-                                ? data.active_costs_shadow_hours_today
-                                : data.total_costs_today;
+                            const coveredActive = data.shadow_today_retro
+                                ? data.total_costs_today
+                                : ((typeof data.active_costs_shadow_hours_today === 'number')
+                                    ? data.active_costs_shadow_hours_today
+                                    : data.total_costs_today);
                             const savedRaw = data.total_shadow_costs_today - coveredActive;
                             tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
                             tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');

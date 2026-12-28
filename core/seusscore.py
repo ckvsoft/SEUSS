@@ -227,6 +227,16 @@ class SEUSS:
                     if _shadow is not None:
                         power_consumption_instance.set_shadow_current_price(
                             _shadow.get_current_price(True))
+                    # Today's full hourly price curves (both tariffs)
+                    # for the retroactive today-so-far shadow cost.
+                    _act_today, _, _, _ = Itemlist.get_price_hour_lists(
+                        self.items.get_current_list())
+                    _sh_today = {}
+                    if _shadow is not None:
+                        _sh_today, _, _, _ = Itemlist.get_price_hour_lists(
+                            _shadow.get_current_list())
+                    power_consumption_instance.set_hourly_prices_today(
+                        _act_today or None, _sh_today or None)
                 except Exception:
                     pass
 
