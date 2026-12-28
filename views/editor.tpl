@@ -197,6 +197,15 @@
                                 <option value="hourly" {{ 'selected' if value == 'hourly' else '' }}>Hourly</option>
                                 <option value="quarterly" {{ 'selected' if value == 'quarterly' else '' }}>Quarterly (15 min)</option>
                             </select><br>
+                        % elif key == "shadow_market":
+                            <select id="{{ key }}" name="{{ key }}">
+                                <option value="" {{ 'selected' if not value else '' }}>(off)</option>
+                                % for _m in config.get("markets", []):
+                                    % if _m.get("name"):
+                                        <option value="{{ _m['name'] }}" {{ 'selected' if value == _m['name'] else '' }}>{{ _m['name'] }}</option>
+                                    % end
+                                % end
+                            </select><br>
                         % else:
                             <input type="text" id="{{ key }}" name="{{ key }} " value="{{ value }}"><br>
                         % end
