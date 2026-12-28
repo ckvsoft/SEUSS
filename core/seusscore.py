@@ -88,6 +88,7 @@ class SEUSS:
         # Persistent shadow-tariff Itemlist (display comparison only,
         # see _load_shadow_items); created lazily on first use.
         self._shadow_itemlist = None
+        self._shadow_backfill_done = False
         self.smartswitches = SmartSwitchesManager()
         self.smartswitches.turn_off_all()
         self.current_time = datetime.now()
@@ -95,6 +96,9 @@ class SEUSS:
     def handle_config_update(self, config_data):
         self.logger.log.info("Run checks while configuration was changed")
         self.load_configuration()
+        # Shadow provider may have changed -- allow a fresh backfill
+        # pass with the new shadow market's history.
+        self._shadow_backfill_done = False
         self.items.remove_all_items()
         self.smartswitches = SmartSwitchesManager()
         self.run_markets()
@@ -110,7 +114,81 @@ class SEUSS:
         shadow_items = self._load_shadow_items()
         if shadow_items is not None:
             self.seuss_web.set_shadow_item_list(shadow_items)
+        self._backfill_shadow_costs()
         self.run_essunit()
+
+    def _backfill_shadow_costs(self):
+        """One-time backfill of missing past shadow-cost days.
+
+        The shadow cost accounting only runs while the shadow feed
+        is active, so statistics for earlier days have no shadow
+        counterpart. For an Awattar shadow (history API returns a
+        year of hourly prices in one request) compute each missing
+        day as grid_wh_day * daily-average shadow price (full fee
+        chain, like live Items) and WRITE it into
+        energy_costs_shadow_by_day -- from then on month/year
+        comparisons cover the full range. Daily-average based: an
+        honest estimate from daily totals (per-hour grid imports of
+        past days are not stored), labelled as such in the UI
+        titles. Runs once per process/config change; failures retry
+        at the next market run."""
+        if getattr(self, "_shadow_backfill_done", False):
+            return
+        name = str(getattr(self.config, "shadow_market", "") or "").strip()
+        if not name:
+            return
+        if name.lower() != "awattar":
+            # Only Awattar ships a usable history endpoint here;
+            # other shadows simply start accruing from activation.
+            self._shadow_backfill_done = True
+            return
+        try:
+            pc = self.power_consumption_manager.get_instance()
+            if pc is None:
+                return  # instance appears with the first essunit run
+            from datetime import date as _date
+            today_iso = _date.today().isoformat()
+            shadow_by_day = pc.energy_costs_shadow_by_day
+            grid_by_day = pc.grid_wh_by_day or {}
+            missing = sorted(
+                iso for iso in grid_by_day
+                if isinstance(iso, str) and iso < today_iso
+                and iso not in shadow_by_day)
+            if not missing:
+                self._shadow_backfill_done = True
+                return
+            info = self.config.get_market_info(name)
+            if not info:
+                self._shadow_backfill_done = True
+                return
+            loader = GenericLoaderFactory.create_loader("spotmarket", info)
+            if loader is None or not hasattr(
+                    loader, "load_history_daily_averages"):
+                self._shadow_backfill_done = True
+                return
+            averages = loader.load_history_daily_averages(
+                _date.fromisoformat(missing[0]),
+                _date.fromisoformat(missing[-1]))
+            if not averages:
+                return  # retry at the next market run
+            written = 0
+            for iso in missing:
+                avg_ct = averages.get(iso)
+                if avg_ct is None:
+                    continue
+                shadow_by_day[iso] = round(
+                    (grid_by_day.get(iso) or 0) / 1000.0 * float(avg_ct), 4)
+                written += 1
+            if written:
+                pc.save_data()
+                self.statsmanager.save_data(force=True)
+                self.logger.log.info(
+                    f"Shadow cost backfill: wrote {written} day(s) "
+                    f"({missing[0]}..{missing[-1]}) from Awattar history.")
+            self._shadow_backfill_done = True
+        except Exception as e:
+            self.logger.log.warning(
+                f"Shadow cost backfill failed: {e}")
 
     def _load_shadow_items(self):
         """Load the configured shadow market (config.shadow_market =

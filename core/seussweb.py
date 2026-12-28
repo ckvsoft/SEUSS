@@ -1215,6 +1215,12 @@ class SEUSSWeb:
                 costs_by_day.get(iso_date, 0) or 0)
             if iso_date == today_iso and _shadow_today_full is not None:
                 _covered_v = None
+            # Full-scope flag: this day is completely shadow-covered
+            # (sealed day with shadow data, or today via retro).
+            _shadow_full = (
+                _shadow_v is not None
+                and (iso_date != today_iso
+                     or _shadow_today_full is not None))
             return {
                 "iso": iso_date,
                 "consumption_wh": consumption_by_day.get(iso_date, 0),
@@ -1233,6 +1239,7 @@ class SEUSSWeb:
                     iso_date, _shadow_v,
                     costs_by_day.get(iso_date, 0) or 0),
                 "covered_cost_eur": _covered_v,
+                "shadow_full": _shadow_full,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1334,6 +1341,15 @@ class SEUSSWeb:
                             costs_by_day.get(today_iso, 0) or 0)
                 _saved_sum = _shadow_sum - _covered_active
                 _covered_cost = _covered_active
+            # Full-scope flag for the range: every day with active
+            # cost data in range also has shadow data (today counts
+            # via the retro computation).
+            _shadow_full_range = bool(_shadow_keys) and all(
+                (k in shadow_costs_by_day
+                 or (k == today_iso and _shadow_today_full is not None))
+                for k in (costs_by_day or {})
+                if isinstance(k, str) and start_iso <= k <= end_iso
+                and (costs_by_day.get(k) or 0))
             return {
                 "iso": f"{start_iso} \u2192 {end_iso}",
                 "consumption_wh": _sum_range(consumption_by_day, start_iso, end_iso),
@@ -1347,6 +1363,7 @@ class SEUSSWeb:
                 "shadow_cost_eur": _shadow_sum,
                 "saved_vs_shadow_eur": _saved_sum,
                 "covered_cost_eur": _covered_cost,
+                "shadow_full": _shadow_full_range,
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),
