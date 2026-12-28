@@ -178,6 +178,7 @@
          data-today-cost="{{ stats['today']['cost_eur'] }}"
           data-today-shadow-cost="{{ stats['today']['shadow_cost_eur'] }}"
           data-today-saved="{{ stats['today']['saved_vs_shadow_eur'] }}"
+          data-today-covered-cost="{{ stats['today']['covered_cost_eur'] }}"
          data-today-cycles="{{ stats['today']['cycles'] }}"
          data-today-rte="{{ stats['today']['rte_pct'] }}"
          data-today-loss="{{ stats['today']['loss_wh'] }}"
@@ -199,6 +200,7 @@
          data-yesterday-cost="{{ stats['yesterday']['cost_eur'] }}"
           data-yesterday-shadow-cost="{{ stats['yesterday']['shadow_cost_eur'] }}"
           data-yesterday-saved="{{ stats['yesterday']['saved_vs_shadow_eur'] }}"
+          data-yesterday-covered-cost="{{ stats['yesterday']['covered_cost_eur'] }}"
          data-yesterday-cycles="{{ stats['yesterday']['cycles'] }}"
          data-yesterday-rte="{{ stats['yesterday']['rte_pct'] }}"
          data-yesterday-loss="{{ stats['yesterday']['loss_wh'] }}"
@@ -220,6 +222,7 @@
          data-week-cost="{{ stats['week']['cost_eur'] }}"
           data-week-shadow-cost="{{ stats['week']['shadow_cost_eur'] }}"
           data-week-saved="{{ stats['week']['saved_vs_shadow_eur'] }}"
+          data-week-covered-cost="{{ stats['week']['covered_cost_eur'] }}"
          data-week-cycles="{{ stats['week']['cycles'] }}"
          data-week-rte="{{ stats['week']['rte_pct'] }}"
          data-week-loss="{{ stats['week']['loss_wh'] }}"
@@ -241,6 +244,7 @@
          data-month-cost="{{ stats['month']['cost_eur'] }}"
           data-month-shadow-cost="{{ stats['month']['shadow_cost_eur'] }}"
           data-month-saved="{{ stats['month']['saved_vs_shadow_eur'] }}"
+          data-month-covered-cost="{{ stats['month']['covered_cost_eur'] }}"
          data-month-cycles="{{ stats['month']['cycles'] }}"
          data-month-rte="{{ stats['month']['rte_pct'] }}"
          data-month-loss="{{ stats['month']['loss_wh'] }}"
@@ -262,6 +266,7 @@
          data-year-cost="{{ stats['year']['cost_eur'] }}"
           data-year-shadow-cost="{{ stats['year']['shadow_cost_eur'] }}"
           data-year-saved="{{ stats['year']['saved_vs_shadow_eur'] }}"
+          data-year-covered-cost="{{ stats['year']['covered_cost_eur'] }}"
          data-year-cycles="{{ stats['year']['cycles'] }}"
          data-year-rte="{{ stats['year']['rte_pct'] }}"
          data-year-loss="{{ stats['year']['loss_wh'] }}"
@@ -377,7 +382,7 @@
         </div>
 
         <div class="stats-tile cost"
-             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (from the first shadow day; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
+             title="What the SAME grid imports would have cost under the shadow tariff (comparison only, config shadow_market), summed over days WITH shadow data only (since {{ stats.get('shadow_first_date') or 'no shadow data yet' }}; today: covered hours only). Price difference on actual imports -- no re-simulation of battery behaviour.">
             <div class="label">Shadow Cost</div>
             <div class="value">
                 <span id="tile-shadow-cost">
@@ -392,7 +397,7 @@
         </div>
 
         <div class="stats-tile cost"
-             title="Shadow cost minus actual cost over shadow-covered days/hours only: positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
+             title="Shadow cost minus actual cost over shadow-covered days/hours only (basis line shows the actual cost over that same covered period): positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
             <div class="label">Saved vs Shadow</div>
             <div class="value">
                 <span id="tile-saved-shadow">
@@ -403,6 +408,11 @@
 % end
                 </span>
                 <span class="unit">€</span>
+            </div>
+            <div id="tile-saved-basis" style="font-size:0.75em; opacity:0.8;">
+% if active.get('covered_cost_eur') is not None:
+vs. {{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }} € active (covered period)
+% end
             </div>
         </div>
 
@@ -1023,6 +1033,12 @@
                     // Server-computed over shadow-covered days/hours
                     // only (never full-range active minus partial
                     // shadow -- that mismatch showed -2.76 EUR).
+                    const coveredRaw = parseFloat(get('covered-cost'));
+                    const tileSavedBasis = document.getElementById('tile-saved-basis');
+                    if (tileSavedBasis) {
+                        tileSavedBasis.textContent = isNaN(coveredRaw)
+                            ? '' : ('vs. ' + (coveredRaw / 100.0).toFixed(4) + ' € active (covered period)');
+                    }
                     const savedRaw = parseFloat(get('saved'));
                     if (isNaN(savedRaw)) {
                         tileSavedShadow.textContent = '—';
@@ -1143,6 +1159,10 @@
                         if (tileShadowCost) {
                             tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
                             tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
+                        }
+                        const tileSavedBasis = document.getElementById('tile-saved-basis');
+                        if (tileSavedBasis && typeof data.active_costs_shadow_hours_today === 'number') {
+                            tileSavedBasis.textContent = 'vs. ' + (data.active_costs_shadow_hours_today / 100.0).toFixed(4) + ' \u20ac active (covered period)';
                         }
                         if (tileSavedShadow && typeof data.total_costs_today === 'number') {
                             const coveredActive = (typeof data.active_costs_shadow_hours_today === 'number')
