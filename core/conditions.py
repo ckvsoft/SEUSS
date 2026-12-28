@@ -246,6 +246,22 @@ class Conditions:
         return lambda: block.is_active_now()
 
     def _build_charging_conditions(self):
+        # Reserve refill FIRST (opt-in, grid_demand_reserve_hold):
+        # whenever the SOC sits below the demand reserve boundary
+        # this condition matches before every price/window rule and
+        # evaluate_conditions skips the price aborts for it -- the
+        # user asked to top the reserve back up regardless of time
+        # and price. The demand caps live in the keeper and still
+        # apply while refilling.
+        refill_boundary = self._reserve_boundary_percent(
+            require_hold=True)
+        if refill_boundary is not None:
+            self.conditions_by_operation_mode["charging"].update({
+                f"Reserve refill -- SOC below demand reserve "
+                f"boundary {refill_boundary:g}%":
+                    lambda: self._reserve_refill_active()
+            })
+
         # Always-on rule: price below limit
         self.conditions_by_operation_mode["charging"].update({
             f"charging_price_limit "
@@ -3345,6 +3361,23 @@ class Conditions:
             )
             return
 
+        # Reserve refill is an explicit user override ("always
+        # hold the boundary, regardless of when"): its matched
+        # condition skips ALL price/time aborts (economic rule,
+        # hard cap, cheaper cluster, solar sufficiency, SOC
+        # scheduler target -- the refill boundary is the user's
+        # own setting and may sit above it). The condition itself
+        # stops matching once the boundary is reached, and the
+        # keeper's demand caps still limit the import while
+        # refilling.
+        if operation_mode == "charging" and str(
+                condition_result.condition or "").startswith(
+                "Reserve refill"):
+            self.logger.log.debug(
+                "Reserve refill active -- price/time aborts "
+                "skipped (keeper demand caps still apply).")
+            return
+
         # Simulation shadow bookkeeping: remember the LIVE economic
         # verdict of this cycle (if the loop reaches it) so the
         # projection can be compared against it afterwards. Pure
@@ -3840,28 +3873,28 @@ class Conditions:
             f"(reference day {ref_day or 'flat average'})")
         return required
 
-    def _shaving_reserve_min_wh(self):
-        """SOC floor (Wh) the economic discharge must preserve for
-        peak shaving, or 0 when shaving is not configured/active.
+    def _reserve_boundary_percent(self, require_hold=False):
+        """Demand reserve boundary (%), or None when inactive.
 
-        The shaving floors (hard tier, and the soft tier while the
-        monthly bonus is still reachable) only ever gated the
-        shaving discharge itself -- the normal economic discharge
-        balanced against the Venus minimum only and routinely
-        drained the pack below them (verified live: SOC 61 % at a
-        65 % hard floor, shaving long since disarmed). Reserving
-        the floor here makes the tiers actually available when a
-        peak arrives. Effective floors fold the Venus minimum in
-        (max of config and Venus), exactly like the keeper side."""
+        The boundary down to which the NORMAL discharge may drain
+        (and, with grid_demand_reserve_hold on, the boundary the
+        battery is refilled back up to): the soft floor while the
+        monthly bonus is still reachable, otherwise the hard
+        floor. Cascade example (Venus 60 / hard 65 / soft 70):
+        normal stops at 70 % while the bonus is open, at 65 % once
+        it is lost; soft shaving then spends down to 65 % and hard
+        shaving to the Venus minimum. Effective floors fold the
+        Venus minimum in (max of config and Venus), exactly like
+        the keeper side."""
         try:
             cfg = self.config
             if not bool(getattr(cfg, "grid_tariff_enabled", False)):
-                return 0.0
+                return None
             if not bool(getattr(cfg, "grid_demand_peak_shaving", False)):
-                return 0.0
-            full_wh = float(self.essunit.get_battery_full_wh() or 0)
-            if full_wh <= 0:
-                return 0.0
+                return None
+            if require_hold and not bool(getattr(
+                    cfg, "grid_demand_reserve_hold", False)):
+                return None
             venus_min_pct = None
             try:
                 venus_min_pct = self.essunit.get_battery_minimum_soc_limit()
@@ -3895,6 +3928,43 @@ class Conditions:
                             50.0) or 50.0),
                         venus_min_pct)
                     reserve_pct = max(reserve_pct, soft_floor)
+            return reserve_pct
+        except Exception:
+            return None
+
+    def _reserve_refill_active(self):
+        """True while reserve-hold is on and the SOC sits below the
+        reserve boundary -- charge right away, regardless of time
+        and price. Unknown SOC -> False (never refill blind)."""
+        boundary = self._reserve_boundary_percent(require_hold=True)
+        if boundary is None:
+            return False
+        try:
+            soc_pct = float(self.essunit.get_soc())
+        except (TypeError, ValueError, AttributeError):
+            return False
+        return soc_pct < boundary
+
+    def _shaving_reserve_min_wh(self):
+        """SOC floor (Wh) the economic discharge must preserve for
+        peak shaving, or 0 when shaving is not configured/active.
+
+        The shaving floors (hard tier, and the soft tier while the
+        monthly bonus is still reachable) only ever gated the
+        shaving discharge itself -- the normal economic discharge
+        balanced against the Venus minimum only and routinely
+        drained the pack below them (verified live: SOC 61 % at a
+        65 % hard floor, shaving long since disarmed). Reserving
+        the floor here makes the tiers actually available when a
+        peak arrives. Effective floors fold the Venus minimum in
+        (max of config and Venus), exactly like the keeper side."""
+        try:
+            reserve_pct = self._reserve_boundary_percent()
+            if reserve_pct is None:
+                return 0.0
+            full_wh = float(self.essunit.get_battery_full_wh() or 0)
+            if full_wh <= 0:
+                return 0.0
             return reserve_pct / 100.0 * full_wh
         except Exception:
             return 0.0
