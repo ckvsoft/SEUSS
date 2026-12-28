@@ -372,25 +372,29 @@
         </div>
 
         <div class="stats-tile cost"
-             title="Stored as cents internally; shown as EUR.">
-            <div class="label">Grid Cost</div>
+             title="Stored as cents internally; shown as EUR. While shadow data exists for this range, this tile shows the covered-period cost (same scope as Shadow Cost (covered)) and the full-range total as a sub-line -- so the three cost tiles always compare like with like.">
+            <div class="label" id="tile-cost-label">
+% if active.get('covered_cost_eur') is not None:
+Grid Cost (covered)
+% else:
+Grid Cost
+% end
+            </div>
             <div class="value">
                 <span id="tile-cost"
-                      title="{{ '{:.4f}'.format(active['cost_eur']) }} ¢">{{ "{:.4f}".format(active['cost_eur'] / 100.0) }}</span>
-                <span class="unit">€</span>
-            </div>
-        </div>
-
-        <div class="stats-tile cost"{{! ' style="display:none"' if active.get('covered_cost_eur') is None else ''}}
-             title="Actual grid cost over the shadow-covered period only (days/hours with shadow data) -- the direct counterpart to Shadow Cost and Saved vs Shadow. The full-range total is the Grid Cost tile above.">
-            <div class="label">Grid Cost (covered)</div>
-            <div class="value">
-                <span id="tile-covered-cost">
+                      title="{{ '{:.4f}'.format(active['covered_cost_eur'] if active.get('covered_cost_eur') is not None else active['cost_eur']) }} ¢">
 % if active.get('covered_cost_eur') is not None:
 {{ "{:.4f}".format(active['covered_cost_eur'] / 100.0) }}
+% else:
+{{ "{:.4f}".format(active['cost_eur'] / 100.0) }}
 % end
                 </span>
                 <span class="unit">€</span>
+            </div>
+            <div id="tile-cost-full" style="font-size:0.75em; opacity:0.8;">
+% if active.get('covered_cost_eur') is not None:
+full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
+% end
             </div>
         </div>
 
@@ -1017,11 +1021,28 @@
                 setText('tile-negative-price-skips', get('negative-price-skips') || '0');
 
                 // Cost: stored in cents, shown as EUR; tooltip keeps cents.
+                // Scope rule: while shadow data exists for this range,
+                // the Grid Cost tile shows the COVERED-period cost
+                // (same scope as Shadow Cost/Saved) and the full-range
+                // total moves to the sub-line -- the three tiles must
+                // never mix scopes (full day vs partial shadow).
                 const costRaw = parseFloat(get('cost')) || 0;
+                const coveredRaw = parseFloat(get('covered-cost'));
+                const hasCovered = !isNaN(coveredRaw);
                 const tileCost = document.getElementById('tile-cost');
                 if (tileCost) {
-                    tileCost.textContent = (costRaw / 100.0).toFixed(4);
-                    tileCost.setAttribute('title', costRaw.toFixed(4) + ' ¢');
+                    const shownRaw = hasCovered ? coveredRaw : costRaw;
+                    tileCost.textContent = (shownRaw / 100.0).toFixed(4);
+                    tileCost.setAttribute('title', shownRaw.toFixed(4) + ' ¢' + (hasCovered ? ' (covered period)' : ''));
+                }
+                const tileCostLabel = document.getElementById('tile-cost-label');
+                if (tileCostLabel) {
+                    tileCostLabel.textContent = hasCovered ? 'Grid Cost (covered)' : 'Grid Cost';
+                }
+                const tileCostFull = document.getElementById('tile-cost-full');
+                if (tileCostFull) {
+                    tileCostFull.textContent = hasCovered
+                        ? ('full range: ' + (costRaw / 100.0).toFixed(4) + ' €') : '';
                 }
                 // Shadow twin + saving (shadow − actual; + = active
                 // tariff was cheaper). 'None' attr = no shadow data.
@@ -1035,20 +1056,6 @@
                     } else {
                         tileShadowCost.textContent = (shadowRaw / 100.0).toFixed(4);
                         tileShadowCost.setAttribute('title', shadowRaw.toFixed(4) + ' ¢');
-                    }
-                }
-                // Covered-period active cost tile (counterpart to
-                // Shadow Cost; hidden when no shadow data in range).
-                const coveredRaw = parseFloat(get('covered-cost'));
-                const tileCovered = document.getElementById('tile-covered-cost');
-                if (tileCovered) {
-                    const tileCoveredBox = tileCovered.closest('.stats-tile');
-                    if (isNaN(coveredRaw)) {
-                        if (tileCoveredBox) tileCoveredBox.style.display = 'none';
-                    } else {
-                        if (tileCoveredBox) tileCoveredBox.style.display = '';
-                        tileCovered.textContent = (coveredRaw / 100.0).toFixed(4);
-                        tileCovered.setAttribute('title', coveredRaw.toFixed(4) + ' ¢');
                     }
                 }
                 if (tileSavedShadow) {
@@ -1176,12 +1183,18 @@
                             tileShadowCost.textContent = (data.total_shadow_costs_today / 100.0).toFixed(4);
                             tileShadowCost.setAttribute('title', data.total_shadow_costs_today.toFixed(4) + ' \u00a2');
                         }
-                        const tileCovered = document.getElementById('tile-covered-cost');
-                        if (tileCovered && typeof data.active_costs_shadow_hours_today === 'number') {
-                            const tileCoveredBox = tileCovered.closest('.stats-tile');
-                            if (tileCoveredBox) tileCoveredBox.style.display = '';
-                            tileCovered.textContent = (data.active_costs_shadow_hours_today / 100.0).toFixed(4);
-                            tileCovered.setAttribute('title', data.active_costs_shadow_hours_today.toFixed(4) + ' \u00a2');
+                        // Grid Cost tile switches to covered scope
+                        // (full-range total stays in the sub-line).
+                        const tileCostLive = document.getElementById('tile-cost');
+                        const tileCostLabelLive = document.getElementById('tile-cost-label');
+                        const tileCostFullLive = document.getElementById('tile-cost-full');
+                        if (tileCostLive && typeof data.active_costs_shadow_hours_today === 'number') {
+                            tileCostLive.textContent = (data.active_costs_shadow_hours_today / 100.0).toFixed(4);
+                            tileCostLive.setAttribute('title', data.active_costs_shadow_hours_today.toFixed(4) + ' \u00a2 (covered period)');
+                            if (tileCostLabelLive) tileCostLabelLive.textContent = 'Grid Cost (covered)';
+                            if (tileCostFullLive && typeof data.total_costs_today === 'number') {
+                                tileCostFullLive.textContent = 'full range: ' + (data.total_costs_today / 100.0).toFixed(4) + ' \u20ac';
+                            }
                         }
                         if (tileSavedShadow && typeof data.total_costs_today === 'number') {
                             const coveredActive = (typeof data.active_costs_shadow_hours_today === 'number')
