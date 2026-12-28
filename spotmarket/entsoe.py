@@ -67,10 +67,14 @@ class Entsoe(MarketData):
             self.use_second_day = use_second_day
             self._calculate_dates(use_second_day)
             url = self._make_url()
-            # 15s timeout: ENTSO-E historically takes ~1-3s; anything
-            # longer is a DNS/network stall and we'd rather skip the
-            # cycle than hang the main eval loop indefinitely.
-            response = requests.get(url, timeout=15)
+            # 60s timeout: ENTSO-E historically took ~1-3s, but since
+            # the platform migration the API regularly needs 17-20s+
+            # per response (verified live 2026-12-28: 200 OK after
+            # 17s -- every 15s-timeout load was discarded, shadow/
+            # primary Entsoe feeds stayed empty). 60s still bounds a
+            # real stall (the API itself allows 300s) without hanging
+            # the main eval loop indefinitely.
+            response = requests.get(url, timeout=60)
 
             if response.status_code == 200:
                 return self._load_data_from_xml(response.text)
