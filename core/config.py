@@ -738,8 +738,14 @@ class Config(Singleton):
                 self.setpoint_refresh_seconds)
         except (AttributeError, TypeError, ValueError):
             self.setpoint_refresh_seconds = 30.0
+        # Min 1s (was 5s): house loads change in milliseconds, and
+        # the HOLD setpoint tracks the house estimate -- a 5s publish
+        # cadence left seconds-long surplus/deficit windows that the
+        # battery visibly buffered (observed 2026-12-28: ±80-250 W
+        # trickle swings at idle). Venus publishes the consumption
+        # topics about once a second, so 1s is the useful floor.
         self.setpoint_refresh_seconds = max(
-            5.0, min(120.0, self.setpoint_refresh_seconds))
+            1.0, min(120.0, self.setpoint_refresh_seconds))
 
         # Manual grid feed-in: ceiling >= 0, SOC floor in [0, 100].
         try:
