@@ -144,6 +144,59 @@ class Awattar(MarketData):
             self.logger.log.warning(f"Error loading Awattar prices: {e}")
             return []
 
+    def load_history_daily_averages(self, start_date, end_date):
+        """Daily-average FULL prices (ct/kWh incl. this market's fee
+        chain, exactly like live Items) for [start_date, end_date]
+        (date objects, local). Used once to backfill missing shadow
+        cost days in the statistics. Returns {iso_date: avg_ct} --
+        empty on any failure (caller retries next cycle)."""
+        try:
+            from datetime import time as _time, timedelta as _td
+            start_dt = datetime.combine(
+                start_date - _td(days=1), _time.min).astimezone(timezone.utc)
+            end_dt = datetime.combine(
+                end_date + _td(days=1), _time.min).astimezone(timezone.utc)
+            params = "?start=%d&end=%d" % (
+                int(start_dt.timestamp() * 1000),
+                int(end_dt.timestamp() * 1000))
+            if self._country == "AT":
+                url = "https://api.awattar.com/v1/marketdata" + params
+            elif self._country == "DE":
+                url = "https://api.awattar.de/v1/marketdata" + params
+            else:
+                return {}
+            response = requests.get(url, timeout=30)
+            if response.status_code != 200:
+                self.logger.log.warning(
+                    f"Awattar history request failed: "
+                    f"status {response.status_code}")
+                return {}
+            data = json.loads(response.text)
+            buckets = {}
+            for entry in data.get('data', []):
+                try:
+                    price = float(entry.get('marketprice'))
+                    hs = int(entry.get('start_timestamp'))
+                    he = int(entry.get('end_timestamp'))
+                except (TypeError, ValueError):
+                    continue
+                if he - hs <= 0:
+                    continue
+                item = AwattarItem(hs, he, price, self.fee)
+                local = item.get_start_datetime(localtime=True)
+                if not local:
+                    continue
+                iso = str(local).split(' ')[0]
+                buckets.setdefault(iso, []).append(
+                    float(item.get_price(convert=True)))
+            return {
+                iso: sum(vals) / len(vals)
+                for iso, vals in buckets.items() if vals}
+        except Exception as e:
+            self.logger.log.warning(
+                f"Awattar history load failed: {type(e).__name__}: {e}")
+            return {}
+
     def _make_url(self) -> str:
         url = ""
 

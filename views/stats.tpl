@@ -392,7 +392,7 @@ Grid Cost
                 <span class="unit">€</span>
             </div>
             <div id="tile-cost-full" style="font-size:0.75em; opacity:0.8;">
-% if active.get('covered_cost_eur') is not None:
+% if active.get('covered_cost_eur') is not None and active.get('covered_cost_eur') != active.get('cost_eur'):
 full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
 % end
             </div>
@@ -1041,7 +1041,7 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                 }
                 const tileCostFull = document.getElementById('tile-cost-full');
                 if (tileCostFull) {
-                    tileCostFull.textContent = hasCovered
+                    tileCostFull.textContent = (hasCovered && coveredRaw !== costRaw)
                         ? ('full range: ' + (costRaw / 100.0).toFixed(4) + ' €') : '';
                 }
                 // Shadow twin + saving (shadow − actual; + = active
