@@ -252,7 +252,7 @@ class GridDemandTracker:
 
 
 def effective_shaving_cap_w(hard_w, soft_w, soft_enabled, soc_percent,
-                            soft_floor_percent, month_peak_w):
+                            soft_stop_floor_percent, month_peak_w):
     """
     Two-tier demand charge: pick the import cap the keeper shaves to.
 
@@ -262,15 +262,18 @@ def effective_shaving_cap_w(hard_w, soft_w, soft_enabled, soc_percent,
       soft_w    bonus tier (e.g. 5000 W): staying below it all month
                 earns the lower network fee. Nice to have only.
 
-    The soft tier shaves house peaks down to soft_w ONLY while the
-    bonus is still reachable -- the closed-block month peak is still
-    below soft_w (a single block at/over soft_w has already closed
-    the bonus for this month; fighting on would only drain the pack)
-    -- AND the SOC is above the soft floor, which sits deliberately
-    above the hard-tier floor so the MUST reserve is never spent
-    chasing the bonus. Every doubt (unknown SOC, unknown month peak,
-    soft not configured / not below the hard limit) falls back to
-    the hard cap: the bonus is optional, the penalty is not.
+    SOC cascade (e.g. Venus minimum 60 %, hard floor 65 %, soft
+    floor 70 %): the soft tier shaves house peaks down to soft_w
+    while the bonus is still reachable (closed-block month peak
+    below soft_w) AND the SOC is above soft_stop_floor_percent --
+    the caller passes the effective HARD floor there, so soft
+    discharge drains down to the hard floor, not to the soft
+    floor. (The soft floor is where the NORMAL discharge stops
+    while the bonus is reachable; that reserve lives in
+    Conditions.) Below the hard floor only the hard tier remains,
+    draining to the Venus minimum. Every doubt (unknown SOC,
+    unknown month peak, soft not configured / not below the hard
+    limit) falls back to the hard cap.
     """
     try:
         hard = float(hard_w or 0.0)
@@ -284,7 +287,7 @@ def effective_shaving_cap_w(hard_w, soft_w, soft_enabled, soc_percent,
             return hard
         if soc_percent is None or month_peak_w is None:
             return hard
-        if float(soc_percent) <= float(soft_floor_percent):
+        if float(soc_percent) <= float(soft_stop_floor_percent):
             return hard
         if float(month_peak_w) >= soft:
             return hard
@@ -306,9 +309,11 @@ def effective_soc_floor(config_floor_percent, venus_min_soc_percent):
     the max keeps the SEUSS permission and the hardware stop at the
     same SOC, and a Venus minimum ABOVE a tier's config floor simply
     wins -- e.g. Venus 60 % with SEUSS hard 30 % / soft 50 % floors
-    gives effective floors of 60 % / 60 %; raising the soft config
-    floor to 75 % reserves the 60-75 % band for the hard tier only.
-    Unknown Venus value -> the config floor alone.
+    gives effective floors of 60 % / 60 % (the cascade collapses to
+    the Venus minimum). In the cascade this helper folds each
+    config boundary with Venus: the hard config becomes the soft
+    shaving stop, the soft config the normal-discharge reserve
+    while the bonus is reachable. Unknown Venus -> config alone.
     """
     try:
         floor = float(config_floor_percent)
