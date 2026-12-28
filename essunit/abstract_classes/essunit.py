@@ -91,7 +91,8 @@ class ESSUnit:
         pass
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
-                           shaving=False, shaving_cap_w=0.0):
+                           shaving=False, shaving_cap_w=0.0,
+                           gate_open=False, gate_enforced=True):
         pass
 
     def set_hands_off(self):

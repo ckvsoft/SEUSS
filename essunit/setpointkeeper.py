@@ -230,6 +230,14 @@ class SetpointKeeper:
         self._demand_charge_w = 0.0
         self._demand_shaving = False
         self._demand_shaving_cap_w = 0.0
+        # SD discharge-gate state pushed by the cycle: with the gate
+        # enforced (VE.Bus) and closed, HOLD publishes NOTHING (see
+        # _run) -- the pack cannot discharge anyway, and writing
+        # house-load estimates only made it trickle-charge/deficit-
+        # swing around the estimate lag. Multi RS has no SD gate ->
+        # gate_enforced False keeps the protective HOLD publishing.
+        self._demand_gate_open = False
+        self._demand_gate_enforced = True
         self._terminating = False
         self._wake = threading.Event()
 
@@ -328,7 +336,8 @@ class SetpointKeeper:
             return (self._manual_active, self._manual_feedin_w)
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
-                           shaving=False, shaving_cap_w=0.0):
+                           shaving=False, shaving_cap_w=0.0,
+                           gate_open=False, gate_enforced=True):
         """
         Grid demand limiter (demand charge). Pushed by the evaluation
         cycle each tick (the keeper is a process singleton and does NOT
@@ -355,6 +364,11 @@ class SetpointKeeper:
                           bonus cap here while the bonus tier is still
                           reachable (see griddemand.effective_shaving_
                           cap_w); clamped to hard_limit_w in _run.
+          gate_open       SD discharge gate currently open (planned
+                          discharge or shaving demand). With the gate
+                          enforced and closed, HOLD stays silent.
+          gate_enforced   this device has the SD discharge gate
+                          (VE.Bus; False for Multi RS keeper-only).
         """
         try:
             hard = max(0.0, float(hard_limit_w or 0.0))
@@ -366,11 +380,15 @@ class SetpointKeeper:
             changed = (abs(hard - self._demand_hard_w) > 0.5
                        or abs(charge - self._demand_charge_w) > 0.5
                        or abs(shave_cap - self._demand_shaving_cap_w) > 0.5
-                       or bool(shaving) != self._demand_shaving)
+                       or bool(shaving) != self._demand_shaving
+                       or bool(gate_open) != self._demand_gate_open
+                       or bool(gate_enforced) != self._demand_gate_enforced)
             self._demand_hard_w = hard
             self._demand_charge_w = charge
             self._demand_shaving = bool(shaving)
             self._demand_shaving_cap_w = shave_cap
+            self._demand_gate_open = bool(gate_open)
+            self._demand_gate_enforced = bool(gate_enforced)
         if changed:
             cap_note = (f" (soft shave cap {shave_cap:.0f} W)"
                         if shave_cap > 0 and abs(shave_cap - hard) > 0.5
@@ -437,6 +455,8 @@ class SetpointKeeper:
                 demand_charge = self._demand_charge_w
                 demand_shaving = self._demand_shaving
                 demand_shaving_cap = self._demand_shaving_cap_w
+                demand_gate_open = self._demand_gate_open
+                demand_gate_enforced = self._demand_gate_enforced
 
             if hands_off:
                 mode = MODE_NONE
@@ -479,9 +499,19 @@ class SetpointKeeper:
                 else:
                     mode = MODE_NONE
             elif mode == MODE_HOLD:
-                house = self._sum(self._consumption_topics, "consumption")
-                pv = self._sum(self._pv_topics, "pv")
-                target = max(0.0, house - pv)
+                if demand_gate_enforced and not demand_gate_open:
+                    # Idle with the SD gate closed: publish NOTHING.
+                    # The last setpoint decays to the persisted
+                    # AcPowerSetPoint; with the gate closed the pack
+                    # cannot discharge anyway (and at night PV is 0
+                    # and everything comes from the grid regardless),
+                    # while the house-estimate setpoint only made the
+                    # battery trickle-swing around the estimate lag.
+                    mode = MODE_NONE
+                else:
+                    house = self._sum(self._consumption_topics, "consumption")
+                    pv = self._sum(self._pv_topics, "pv")
+                    target = max(0.0, house - pv)
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower

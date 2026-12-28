@@ -426,7 +426,8 @@ class Victron(ESSUnit):
             keeper.set_hands_off()
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
-                           shaving=False, shaving_cap_w=0.0):
+                           shaving=False, shaving_cap_w=0.0,
+                           gate_open=False, gate_enforced=None):
         """
         Grid demand limiter (demand charge) -> SetpointKeeper. hub4
         setpoint path only: the classic register backend does not own the
@@ -444,8 +445,14 @@ class Victron(ESSUnit):
             # _observation_blocked scope note).
             return True
         if self._hub4_decision():
+            # SD gate exists only on VE.Bus; Multi RS (keeper-only)
+            # keeps the protective HOLD publishing (enforced=False).
+            if gate_enforced is None:
+                gate_enforced = (
+                    getattr(self, "device_type", "vebus") != "multi_rs")
             self._keeper().set_demand_control(
-                hard_limit_w, charge_target_w, shaving, shaving_cap_w)
+                hard_limit_w, charge_target_w, shaving, shaving_cap_w,
+                gate_open=gate_open, gate_enforced=gate_enforced)
             return True
         return False
 
