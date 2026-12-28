@@ -31,6 +31,16 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT="${SEUSS_UPDATE_ROOT:-$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)}"
 cd "$ROOT"
 
+# UI update requests (POST /api/update) drop this marker file; the
+# watcher (scripts/seuss_update_watcher.sh on a 5-min timer/cron)
+# picks it up and runs this script. Clear it once the request is
+# fulfilled (already current, or update succeeded) -- NOT on failure,
+# so the next watcher tick retries.
+UPDATE_REQUEST_FILE="$ROOT/$DATA_DIR/state/update.requested"
+_clear_update_request() {
+    rm -f "$UPDATE_REQUEST_FILE" 2>/dev/null || true
+}
+
 # --- self-re-exec guard -------------------------------------------------
 # This script replaces its own file during the copy below. A shell
 # reads its script incrementally, so overwriting the running file
@@ -112,6 +122,7 @@ if command -v diff >/dev/null 2>&1; then
             --exclude=.env --exclude=__pycache__ --exclude=.git \
             "$INNER_DIR" "$ROOT" >/dev/null 2>&1; then
         echo "already up to date (branch $BRANCH) - nothing to do"
+        _clear_update_request
         exit 0
     fi
 fi
@@ -185,4 +196,5 @@ if [ "$_ok" != "1" ]; then
     echo "rollback: restore $BACKUP_DIR and re-run the previous code version" >&2
     exit 1
 fi
+_clear_update_request
 echo "update OK (backup: $BACKUP_DIR)"

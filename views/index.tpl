@@ -496,14 +496,14 @@
                                         }
                                     })
                                     .catch(function () { /* Container startet neu - weiter warten */ });
-                                if (tries >= 60) {
+                                if (tries >= 180) {
                                     clearInterval(timer);
                                     if (hint) hint.textContent = ' Update dauert laenger als erwartet – bitte Seite neu laden und Version pruefen.';
                                     updBtn.disabled = false;
                                 }
                             }, 5000);
                         } else if (d.status === 'current') {
-                            if (hint) hint.textContent = ' Bereits aktuell (' + (d.latest_version || '') + ').';
+                            if (hint) hint.textContent = ' ' + (d.detail || ('Bereits aktuell (' + CURRENT_VERSION + ').'));
                             updBtn.disabled = false;
                         } else {
                             if (hint) hint.textContent = ' Fehler: ' + (d.message || d.detail || 'unbekannt');
