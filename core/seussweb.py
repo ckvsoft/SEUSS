@@ -36,6 +36,7 @@ import json
 import os, sys, glob
 import zipfile
 import threading
+import urllib.request
 import core.version as version
 
 from core.config import Config
@@ -77,6 +78,48 @@ def _base_path():
     if raw in ("", "/"):
         return ""
     return "/" + raw.strip("/")
+
+
+_LATEST_VERSION_CACHE = {"at": 0.0, "value": None}
+
+
+def _version_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except Exception:
+        return (0,)
+
+
+def _latest_version():
+    """Neuste SEUSS-Version (dev-Branch auf GitHub), 1 h gecached.
+
+    Faellt bei Netzwerk-/Parse-Fehlern still auf den letzten bekannten
+    Wert (oder None) zurueck - die Statusseite darf dadurch nie
+    blockieren oder fehlerhaft werden.
+    """
+    now = time.time()
+    if now - _LATEST_VERSION_CACHE["at"] < 3600:
+        return _LATEST_VERSION_CACHE["value"]
+    try:
+        with urllib.request.urlopen(
+                "https://raw.githubusercontent.com/ckvsoft/SEUSS/dev/core/version.py",
+                timeout=5) as r:
+            text = r.read().decode("utf-8", "replace")
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+        if m:
+            _LATEST_VERSION_CACHE.update(at=now, value=m.group(1))
+            return m.group(1)
+    except Exception:
+        pass
+    _LATEST_VERSION_CACHE["at"] = now
+    return _LATEST_VERSION_CACHE["value"]
+
+
+def _update_available():
+    latest = _latest_version()
+    if not latest:
+        return False, None
+    return _version_tuple(latest) > _version_tuple(version.__version__), latest
 
 class SEUSSWeb:
     def __init__(self):
@@ -195,6 +238,7 @@ class SEUSSWeb:
             self.app.route(b + '/api/prices', method='GET', callback=self.api_prices)
             self.app.route(b + '/api/battery', method='GET', callback=self.api_battery)
             self.app.route(b + '/api/feedin', method='POST', callback=self.api_feedin_set)
+        self.app.route(b + '/api/update', method='POST', callback=self.api_update_request)
 
     def add_config_entry(self):
         param_name = request.json.get('param_name')
@@ -305,6 +349,37 @@ class SEUSSWeb:
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
+
+    def api_update_request(self):
+        """Update ueber die Weboberflaeche anfordern.
+
+        Die App selbst kann den Host nicht neu bauen (kein Docker im
+        Container) - sie schreibt nur eine Anforderungsdatei in den
+        State-Ordner. Der Host-Wrapper (Cron, 5-Minuten-Takt) sieht
+        die Datei, fuehrt das normale Update aus und loescht sie.
+        """
+        response.content_type = 'application/json'
+        try:
+            status_path = os.environ.get('SEUSS_STATUS_PATH', '')
+            if status_path:
+                req_dir = os.path.dirname(os.path.abspath(status_path))
+            else:
+                req_dir = os.path.join(
+                    self.main_script_directory, 'data', 'state')
+            os.makedirs(req_dir, exist_ok=True)
+            req_path = os.path.join(req_dir, 'update.requested')
+            with open(req_path, 'w', encoding='utf-8') as fh:
+                fh.write(datetime.now().isoformat() + "\n")
+            return json.dumps({
+                "status": "queued",
+                "detail": "Update auf dem Host angefordert - wird in "
+                          "Kuerze ausgefuehrt, die Seite ist dann kurz "
+                          "nicht erreichbar.",
+            })
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+
     def api_battery(self):
         """
         Machine-readable battery/decision snapshot for external
@@ -341,6 +416,10 @@ class SEUSSWeb:
         if _iuid and not state.get("ess_unit_id"):
             state["ess_unit_id"] = _iuid
         state["prices_url"] = self.base_path + "/api/prices"
+        _upd_avail, _latest = _update_available()
+        state["version"] = version.__version__
+        state["latest_version"] = _latest
+        state["update_available"] = bool(_upd_avail)
         response.content_type = 'application/json'
         return json.dumps(state)
 
@@ -820,6 +899,7 @@ class SEUSSWeb:
         return template('index', chart_svg=chart_svg, legend_svg=legend_svg, next_chart_svg=next_chart_svg,
                         version=version.__version__, root=self.view_path,
                         public_ws_port=_public_ws_port(), base_path=self.base_path,
+                        update_available=_update_available()[0], latest_version=_update_available()[1],
                         instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
                         feedin_max=feedin_max,
                         grid_tariff_enabled=bool(getattr(
