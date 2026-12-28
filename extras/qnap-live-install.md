@@ -176,7 +176,10 @@ immediately when the branch tree is unchanged, so it is safe to
 run daily from a timer/cron (Linux examples in
 `extras/docker-autoupdate/`). On the QNAP, verify any cron entry
 survives a reboot before relying on it; keep auto-updates on
-`main` for this live system.
+`main` for this live system. The web UI's update button needs the
+5-minute watcher (`./scripts/seuss_update_watcher.sh` from cron --
+see the header of `extras/docker-autoupdate/seuss-update-request.service`);
+without it the button's request file is never picked up.
 
 Persistent data in `data/` (`config.json`, `state/status.json`,
 `logs/`) survives recreation and is never touched by the update

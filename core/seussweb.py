@@ -371,15 +371,24 @@ class SEUSSWeb:
 
         Die App selbst kann den Host nicht neu bauen (kein Docker im
         Container) - sie schreibt nur eine Anforderungsdatei in den
-        State-Ordner. Der Host-Wrapper (Cron, 5-Minuten-Takt) sieht
-        die Datei, fuehrt das normale Update aus und loescht sie.
+        State-Ordner. scripts/seuss_update_watcher.sh (5-Minuten-
+        Timer/Cron, Beispiele in extras/docker-autoupdate/) holt die
+        Datei ab, fuehrt das normale Update aus; das Update-Skript
+        loescht die Datei danach. Ohne installierten Watcher passiert
+        gar nichts -- wiederholtes Klicken schreibt nur dieselbe
+        Datei neu.
         """
         response.content_type = 'application/json'
         _avail, _latest = _update_available(force=True)
         if _latest is not None and not _avail:
+            # Already current -- possibly AHEAD of the fetched latest
+            # (dev build newer than the raw-GitHub value, e.g. CI bump
+            # not propagated yet). Report the running version as the
+            # latest known, never the older fetched one (the UI used
+            # to print "Bereits aktuell (0.8.233)" on a 0.8.234 build).
             return json.dumps({
                 "status": "current",
-                "latest_version": _latest,
+                "latest_version": version.__version__,
                 "detail": "Bereits aktuell (" + version.__version__ + ").",
             })
         try:
