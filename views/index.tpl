@@ -21,7 +21,13 @@
         </div>
         <div class="right">
             <p id="datetime">Current date and time: -</p>
-            <p>Version: {{ version }}</p>
+            <p>Version: {{ version }}
+% if update_available:
+            <span class="update-note"> — Update verfügbar: {{ latest_version }}
+            <button id="seuss-update-btn" type="button">Update jetzt</button>
+            <span id="seuss-update-hint"></span></span>
+% end
+            </p>
             <div class="legend-soc-container">
                 <div id="legend_svg">
                     {{ !legend_svg }}
@@ -30,6 +36,8 @@
                 <div id="soc-container">
                     <div class="soc-label">SOC</div>
                     <div id="soc-value">-- %</div>
+                    <div id="charge-reason" style="font-size:0.85em;opacity:0.85;margin-top:2px;max-width:340px"></div>
+                    <div id="discharge-reason" style="font-size:0.85em;opacity:0.85;margin-top:2px;max-width:340px"></div>
                 </div>
             </div>
             <div>
@@ -73,6 +81,7 @@
                     <div id="gdRemaining">Next quarter in: -</div>
                     <div id="gdPeak">Month peak: - kW</div>
                     <div id="gdLimit">Limit: - kW</div>
+                    <div id="gdChargeCap"></div>
                 </div>
                 <div class="feedin-note">
                     The highest 15-minute average grid import of the month
@@ -406,6 +415,10 @@
             fetch('{{base_path}}/api/battery')
                 .then(function (r) { return r.json(); })
                 .then(function (d) {
+                    var crEl = document.getElementById('charge-reason');
+                    if (crEl) crEl.textContent = d.charge_condition ? ('Charge: ' + d.charge_condition) : '';
+                    var drEl = document.getElementById('discharge-reason');
+                    if (drEl) drEl.textContent = d.discharge_condition ? ('Discharge: ' + d.discharge_condition) : '';
                     if (maxDischarge) {
                         var fmtLimit = function (v) {
                             if (v === null || v === undefined) return '-';
@@ -440,6 +453,15 @@
                     if (pk) pk.textContent = 'Month peak: ' + gdFmtKw(gd.month_peak_w);
                     var lim = document.getElementById('gdLimit');
                     if (lim) lim.textContent = 'Limit: ' + gdFmtKw(gd.hard_limit_w);
+                    var cc = document.getElementById('gdChargeCap');
+                    if (cc) {
+                        var capTxt = '';
+                        if (gd.soft_shaving) capTxt = 'Soft shaving cap: ' + gdFmtKw(gd.shaving_cap_w) + ' (hard limit ' + gdFmtKw(gd.hard_limit_w) + ')';
+                        else if (gd.shaving) capTxt = 'Shaving to hard limit: ' + gdFmtKw(gd.hard_limit_w);
+                        else if (gd.charge_target_w) capTxt = 'Soft charge cap: ' + gdFmtKw(gd.charge_target_w);
+                        cc.textContent = capTxt;
+                        cc.style.display = capTxt ? '' : 'none';
+                    }
                 })
                 .catch(function () { /* keep last values */ });
         }
@@ -447,6 +469,27 @@
             document.getElementById('maxDischargeLimit')) {
             setInterval(updateGridDemand, 5000);
             updateGridDemand();
+        }
+
+        var updBtn = document.getElementById('seuss-update-btn');
+        if (updBtn) {
+            updBtn.addEventListener('click', function () {
+                var hint = document.getElementById('seuss-update-hint');
+                updBtn.disabled = true;
+                if (hint) hint.textContent = ' Update wird angefordert …';
+                fetch('{{base_path}}/api/update', { method: 'POST' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (hint) hint.textContent = d.status === 'queued'
+                            ? ' Update angefordert – wird auf dem Host ausgefuehrt, Seite ist kurz nicht erreichbar.'
+                            : (' Fehler: ' + (d.message || 'unbekannt'));
+                        if (d.status !== 'queued') updBtn.disabled = false;
+                    })
+                    .catch(function () {
+                        if (hint) hint.textContent = ' Fehler beim Anfordern';
+                        updBtn.disabled = false;
+                    });
+            });
         }
 
         // Initialize WebSocket connection
