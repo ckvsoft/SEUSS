@@ -2622,6 +2622,16 @@ class SEUSSWeb:
         # (7px) companion -- wider companions crowd the price label.
         shadow_hour_avg, shadow_name = self._shadow_hour_averages(
             target_date)
+        # Shadow daily average line (blue, like the primary's magenta
+        # average): mean of this chart day's shadow hourly averages.
+        if shadow_hour_avg:
+            _shadow_avg = (
+                sum(shadow_hour_avg.values()) / len(shadow_hour_avg))
+            _sy_avg = baseline_y - (_shadow_avg + 1) * factor
+            svg += (
+                f'<line x1="0" y1="{_sy_avg}" x2="{width * 24}" '
+                f'y2="{_sy_avg}" stroke="#4da3ff" stroke-width="2"/>'
+            )
         main_bar_w = (width - 3) if not shadow_hour_avg else 26
         slice_width = main_bar_w / 4.0  # leave 3px gap between hour groups
         # SOC-target stop: when active this cycle (charge condition
@@ -3203,19 +3213,27 @@ class SEUSSWeb:
                      and getattr(self.config, "grid_zone_snap_enabled", True)),
             ) if enabled
         )
-        # Shadow-tariff swatch row (comparison ghost bars).
+        # Shadow-tariff swatch row (comparison companion bars) plus
+        # its daily-average rows (blue lines in the chart).
         _shadow_items = getattr(self, "shadow_market_items", None)
         _shadow_name = None
         shadow_rows = 0
+        shadow_avg_today = shadow_avg_tomorrow = None
         try:
             if _shadow_items is not None and _shadow_items.get_current_list():
                 shadow_rows = 1
                 _shadow_name = (
                     getattr(_shadow_items, "current_market_name", None)
                     or str(getattr(self.config, "shadow_market", "") or ""))
+                shadow_avg_today, shadow_avg_tomorrow = \
+                    _shadow_items.get_average_price_by_date(True)
         except Exception:
             shadow_rows = 0
-        legend_height = 280 + 28 * zone_rows + 28 * shadow_rows
+        shadow_avg_rows = sum(
+            1 for _v in (shadow_avg_today, shadow_avg_tomorrow)
+            if _v is not None)
+        legend_height = (280 + 28 * zone_rows + 28 * shadow_rows
+                         + 28 * shadow_avg_rows)
 
         # Legend dimensions: enough room for 7 entries + market line.
         legend_svg = (
@@ -3298,6 +3316,24 @@ class SEUSSWeb:
             f'{ceiling_label} ({self._effective_price_ceiling()})</text>'
         )
 
+        # Shadow average lines (blue, like magenta primary averages).
+        if shadow_rows:
+            _avg_row = 0
+            for _label, _val in (
+                    ("Shadow Average Today", shadow_avg_today),
+                    ("Shadow Average Tomorrow", shadow_avg_tomorrow)):
+                if _val is None:
+                    continue
+                _ay = 248 + 28 * _avg_row
+                _avg_row += 1
+                legend_svg += (
+                    '<rect x="10" y="%d" width="20" height="4" '
+                    'fill="#4da3ff" stroke="#000" stroke-width="1"/>'
+                    '<text x="40" y="%d" font-size="12" class="chart-text">'
+                    '%s (%s)</text>'
+                    % (_ay, _ay + 10, _label, _val)
+                )
+
         # SNAP/WiNAP zone swatches (only with the grid tariff on).
         # The label reuses the strip colours of the chart overlay.
         if getattr(self.config, "grid_tariff_enabled", False):
@@ -3312,7 +3348,7 @@ class SEUSSWeb:
                     else "grid_zone_snap_enabled", True))
                 if not enabled:
                     continue
-                y = 248 + 28 * zone_row
+                y = 248 + 28 * shadow_avg_rows + 28 * zone_row
                 zone_row += 1
                 legend_svg += (
                     f'<rect x="10" y="{y}" width="20" height="4" '
@@ -3324,7 +3360,7 @@ class SEUSSWeb:
         # Shadow tariff swatch (solid slim companion bars right of
         # the main bars; comparison only, never steers).
         if shadow_rows:
-            _sy = 248 + 28 * zone_rows
+            _sy = 248 + 28 * shadow_avg_rows + 28 * zone_rows
             legend_svg += (
                 f'<rect x="10" y="{_sy}" width="20" height="14" '
                 f'fill="rgba(77,163,255,0.45)" stroke="#4da3ff" '
@@ -3347,7 +3383,8 @@ class SEUSSWeb:
             legend_svg += (
                 '<text x="10" y="%d" font-size="12" '
                 f'class="chart-text">{market_line}</text>'
-                % (258 + 28 * zone_rows + 28 * shadow_rows)
+                % (258 + 28 * zone_rows + 28 * shadow_rows
+                   + 28 * shadow_avg_rows)
             )
 
         legend_svg += "</svg>"
