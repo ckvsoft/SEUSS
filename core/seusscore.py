@@ -317,6 +317,10 @@ class SEUSS:
                         _act_today or None, _sh_today or None)
                 except Exception:
                     pass
+                # One-time shadow history backfill (flag-guarded;
+                # also retried here because at the first run_markets
+                # the power-consumption instance may not exist yet).
+                self._backfill_shadow_costs()
 
             # if essunit is not None:
             #    essunit.get_data()

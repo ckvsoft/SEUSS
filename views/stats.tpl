@@ -417,7 +417,7 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
              title="Shadow Cost (covered) minus Grid Cost (covered): positive = your active tariff was cheaper (you saved that amount vs the shadow), negative = the shadow would have been cheaper.">
             <div class="label">Saved vs Shadow</div>
             <div class="value">
-                <span id="tile-saved-shadow">
+                <span id="tile-saved-shadow" style="{{ 'color:#2e9e2e;' if active.get('saved_vs_shadow_eur') is not None and active['saved_vs_shadow_eur'] >= 0 else ('color:#d33;' if active.get('saved_vs_shadow_eur') is not None else '') }}">
 % if active.get('saved_vs_shadow_eur') is not None:
 {{ "{:+.4f}".format(active['saved_vs_shadow_eur'] / 100.0) }}
 % else:
@@ -740,14 +740,14 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
             </tr>
             <tr>
                 <td>Saved vs shadow (+ = active cheaper)</td>
-                <td>
+                <td{{! ' style="color:#2e9e2e"' if stats['today'].get('saved_vs_shadow_eur') is not None and stats['today']['saved_vs_shadow_eur'] >= 0 else (' style="color:#d33"' if stats['today'].get('saved_vs_shadow_eur') is not None else '')}}>
 % if stats['today'].get('saved_vs_shadow_eur') is not None:
 {{ "{:+.4f}".format(stats['today']['saved_vs_shadow_eur'] / 100.0) }} €
 % else:
 —
 % end
                 </td>
-                <td>
+                <td{{! ' style="color:#2e9e2e"' if stats['yesterday'].get('saved_vs_shadow_eur') is not None and stats['yesterday']['saved_vs_shadow_eur'] >= 0 else (' style="color:#d33"' if stats['yesterday'].get('saved_vs_shadow_eur') is not None else '')}}>
 % if stats['yesterday'].get('saved_vs_shadow_eur') is not None:
 {{ "{:+.4f}".format(stats['yesterday']['saved_vs_shadow_eur'] / 100.0) }} €
 % else:
@@ -1065,9 +1065,11 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                     const savedRaw = parseFloat(get('saved'));
                     if (isNaN(savedRaw)) {
                         tileSavedShadow.textContent = '—';
+                        tileSavedShadow.style.color = '';
                         tileSavedShadow.setAttribute('title', '');
                     } else {
                         tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                        tileSavedShadow.style.color = savedRaw >= 0 ? '#2e9e2e' : '#d33';
                         tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' ¢ (shadow − actual, covered days/hours only)');
                     }
                 }
@@ -1212,6 +1214,7 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
                                     : data.total_costs_today);
                             const savedRaw = data.total_shadow_costs_today - coveredActive;
                             tileSavedShadow.textContent = (savedRaw >= 0 ? '+' : '') + (savedRaw / 100.0).toFixed(4);
+                            tileSavedShadow.style.color = savedRaw >= 0 ? '#2e9e2e' : '#d33';
                             tileSavedShadow.setAttribute('title', savedRaw.toFixed(4) + ' \u00a2 (shadow \u2212 actual)');
                         }
                     }
