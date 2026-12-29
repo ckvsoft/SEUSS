@@ -987,6 +987,18 @@ class SEUSS:
 
     def control_discharging(self, essunit, condition_discharging_result):
         if condition_discharging_result.execute and essunit is not None:
+            if getattr(self, "_in_charge_block", False):
+                # Cheap hours of the active tariff: suppress economic
+                # discharge (including veto-window fall-through) so the
+                # grid serves the house and PV stays in the pack for
+                # the expensive hours. Peak-shaving demand still
+                # overrides the physical gate in _apply_discharge.
+                self.logger.log.info(
+                    f"{condition_discharging_result.condition}, "
+                    "discharge suppressed during charge block "
+                    "(grid serves house, PV charges pack).")
+                self._apply_discharge(essunit, "off")
+                return
             self.logger.log.info(
                 f"Condition {condition_discharging_result.condition} result: {condition_discharging_result.execute}, discharging is turned on.")
             self._apply_discharge(essunit, "on")
@@ -1246,6 +1258,15 @@ class SEUSS:
     def _apply_discharge(self, essunit, state):
         if essunit is None:
             return
+        # Cheap hours of the active tariff: the GRID serves the house
+        # and PV charges the pack. Even when a vetoed charge window's
+        # fall-through (discharge_fallthrough_on_charge_veto) grants an
+        # economic discharge, the pack must not be drained against the
+        # cheap tariff (PV stays stored for the expensive hours). The
+        # peak-shaving demand gate still overrides via
+        # _demand_gate_open (5/10-kW tiers).
+        if getattr(self, "_in_charge_block", False):
+            state = "off"
         if self._is_observation_mode(essunit):
             self.logger.log.info(
                 f"[OBSERVATION] Would set discharge -> {state} on {essunit.get_name()}"
