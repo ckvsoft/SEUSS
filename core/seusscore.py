@@ -602,6 +602,15 @@ class SEUSS:
         # gate closes so the grid covers the house and the boundary
         # is held. Used by _apply_demand_control / _apply_discharge.
         self._reserve_boundary_pct = conditions_instance._reserve_boundary_percent()
+        # Active charge block = cheap hours of the current tariff.
+        # During those hours the GRID serves the house and charges the
+        # pack; the house-supply gate must not drain the pack against
+        # the cheap tariff (PV surplus still charges it via the 0 W
+        # HOLD setpoint). Peak-shaving demand overrides this in
+        # _apply_demand_control / _apply_discharge.
+        self._in_charge_block = any(
+            blk.is_active_now()
+            for blk in getattr(conditions_instance, "_charge_blocks", []))
 
         # Grid demand limiter first: its shaving/gate verdict feeds
         # the discharge gate applied in _apply_discharge below.
@@ -1063,7 +1072,13 @@ class SEUSS:
         gate closes so the grid covers the house and the boundary is
         held. 1 % hysteresis avoids chatter right on the line.
         Unknown SOC / boundary -> closed (never drain blind).
+        During an active charge block (cheap hours of the current
+        tariff) it stays closed so the grid serves the house and PV
+        charges the pack; peak-shaving demand still overrides it.
         """
+        if getattr(self, "_in_charge_block", False):
+            self._house_supply_gate_open_state = False
+            return False
         try:
             soc = float(essunit.get_soc())
             venus_min = essunit.get_battery_minimum_soc_limit()
