@@ -35,7 +35,7 @@ flow closes exactly that gap — no extra daemon on the Venus.
    Features → Node-RED). Editor: `https://venus.local:1881`.
 2. Import `seuss-mode3-watchdog.flow.json` (menu → Import), Deploy.
 3. Adjust the portal id in the topics if this GX is not
-   `REDACTED_PORTAL_ID` (mqtt-in topics + the function node's write topic).
+   `<your portal id>` (mqtt-in topics + the function node's write topic).
 4. Broker is the GX-local one (`127.0.0.1:1883`) — Node-RED runs on
    the GX itself, so no LAN round-trip.
 
