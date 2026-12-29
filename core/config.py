@@ -187,19 +187,6 @@ class Config(Singleton):
         # export. Guards are re-checked every evaluation cycle.
         "feedin_max_w": 5000.0,
         "feedin_min_soc_percent": 25.0,
-        # PV headroom discharge (2026-12-28, owner request): start
-        # threshold (%), 0 = off. Once the SOC touches this value on
-        # a day, every active discharge block may drain the pack down
-        # to the effective reserve boundary (the same line the
-        # reserve-hold keeps) -- selling the PV surplus above the
-        # boundary in the evening instead of letting the next sunny
-        # day find a full pack that can only export. Without this
-        # rule the whole-phase bridge formula never grants a
-        # discharge on flat tariffs (worst-day bridge + reserve >
-        # pack capacity). Day-latched, persisted across restarts,
-        # reset at midnight; the boundary stays the hard stop, so
-        # the peak-shaving reserve is never touched.
-        "pv_headroom_discharge_start_soc": 0,
         # ------------------------------------------------------------------
         # Grid tariff (Austria, from ~2027)
         # ------------------------------------------------------------------
@@ -558,7 +545,6 @@ class Config(Singleton):
             self.soc_target_tolerance_percent = 1.0
             self.feedin_max_w = 5000.0
             self.feedin_min_soc_percent = 25.0
-            self.pv_headroom_discharge_start_soc = 0.0
             self.solar_adj_min_theoretical_wh = 1000.0
             self.solar_adj_min_sun_hours = 4.0
             self.solar_adj_max_daily_change = 0.20
@@ -735,7 +721,6 @@ class Config(Singleton):
             # below (max >= 0, floor in [0, 100]).
             ("feedin_max_w", 5000.0),
             ("feedin_min_soc_percent", 25.0),
-            ("pv_headroom_discharge_start_soc", 0.0),
         ):
             raw = config_data.get(attr, default)
             try:
@@ -774,17 +759,6 @@ class Config(Singleton):
             self.feedin_min_soc_percent = 25.0
         self.feedin_min_soc_percent = max(
             0.0, min(100.0, self.feedin_min_soc_percent))
-
-        # PV headroom discharge: start threshold in [0, 100];
-        # 0 = feature off (also the migration default for configs
-        # that predate the setting).
-        try:
-            self.pv_headroom_discharge_start_soc = float(
-                self.pv_headroom_discharge_start_soc)
-        except (AttributeError, TypeError, ValueError):
-            self.pv_headroom_discharge_start_soc = 0.0
-        self.pv_headroom_discharge_start_soc = max(
-            0.0, min(100.0, self.pv_headroom_discharge_start_soc))
 
         # Grid tariff tunables -- type-safe like the solar_adj block, then
         # clamped to sane bands. The regulation is a draft, so nothing is

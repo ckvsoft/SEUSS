@@ -596,6 +596,13 @@ class SEUSS:
         conditions_instance.evaluate_conditions(condition_discharging_result, "discharging")
         conditions_instance.evaluate_conditions(condition_switching_result, "switching")
 
+        # Effective reserve boundary (soft while the monthly bonus is
+        # reachable, else hard; folded with Venus minimum). Everything
+        # above it may serve the house from the pack; at/below it the
+        # gate closes so the grid covers the house and the boundary
+        # is held. Used by _apply_demand_control / _apply_discharge.
+        self._reserve_boundary_pct = conditions_instance._reserve_boundary_percent()
+
         # Grid demand limiter first: its shaving/gate verdict feeds
         # the discharge gate applied in _apply_discharge below.
         self._apply_demand_control(essunit)
@@ -1046,6 +1053,35 @@ class SEUSS:
         except Exception:
             return False
 
+    def _house_supply_gate_open(self, essunit):
+        """SD gate for house supply from the pack (2026-12-29).
+
+        Effective boundary = hard/soft reserve (when grid shaving is
+        enabled) folded with the GX MinimumSocLimit; without shaving
+        the GX minimum is the boundary. Above it everything may come
+        from the pack (keeper HOLD publishes 0 W); at/below it the
+        gate closes so the grid covers the house and the boundary is
+        held. 1 % hysteresis avoids chatter right on the line.
+        Unknown SOC / boundary -> closed (never drain blind).
+        """
+        try:
+            soc = float(essunit.get_soc())
+            venus_min = essunit.get_battery_minimum_soc_limit()
+            venus_min = float(venus_min) if venus_min is not None else 0.0
+            boundary = getattr(self, "_reserve_boundary_pct", None)
+            boundary = float(boundary) if boundary is not None else 0.0
+            boundary = max(boundary, venus_min)
+            if boundary <= 0.0:
+                self._house_supply_gate_open_state = False
+                return False
+            prev = bool(getattr(self, "_house_supply_gate_open_state", False))
+            self._house_supply_gate_open_state = (
+                soc > boundary + (0.0 if prev else 1.0))
+            return self._house_supply_gate_open_state
+        except (TypeError, ValueError, AttributeError):
+            self._house_supply_gate_open_state = False
+            return False
+
     def _apply_demand_control(self, essunit):
         """
         Push the grid demand limiter (demand charge) into the setpoint
@@ -1169,6 +1205,12 @@ class SEUSS:
                     self._demand_gate_open = q_avg > 0.7 * cap
             except Exception:
                 self._demand_gate_open = False
+        # House supply above the reserve boundary (hard/soft folded
+        # with the GX minimum): the pack may serve the house while the
+        # keeper holds the grid at 0 W. At/below the boundary the gate
+        # closes, the grid takes over and the boundary is held.
+        if self._house_supply_gate_open(essunit):
+            self._demand_gate_open = True
         try:
             essunit.set_demand_control(
                 hard, effective_charge_target_w, shaving, shaving_cap_w,
@@ -1202,7 +1244,8 @@ class SEUSS:
             try:
                 essunit.set_discharge_gate(
                     str(state).lower() == "on"
-                    or bool(getattr(self, "_demand_gate_open", False)))
+                    or bool(getattr(self, "_demand_gate_open", False))
+                    or self._house_supply_gate_open(essunit))
             except Exception as e:
                 self.logger.log.debug(
                     f"discharge gate failed: {e}")

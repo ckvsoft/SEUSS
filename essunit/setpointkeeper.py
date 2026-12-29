@@ -45,8 +45,11 @@ Modes (effective per tick):
   FREE    discharge granted     -> mirror the persisted setpoint
                                    (self-consumption: battery serves
                                    the loads, no will of its own)
-  HOLD    otherwise (veto/gap)   -> max(0, load - pv) (battery held,
-                                   grid+PV serve the loads)
+  HOLD    otherwise (veto/gap)   -> 0 W grid-neutral (PV surplus
+                                   always charges the pack; with the
+                                   SD discharge gate open the pack
+                                   serves the loads, grid only the
+                                   remainder; no grid charging)
   MANUAL  manual slider active   -> an ABSOLUTE grid target
                                    -W (feed W into the grid; PV first,
                                    pack second -- the loop self-
@@ -234,12 +237,10 @@ class SetpointKeeper:
         self._demand_charge_w = 0.0
         self._demand_shaving = False
         self._demand_shaving_cap_w = 0.0
-        # SD discharge-gate state pushed by the cycle: with the gate
-        # enforced (VE.Bus) and closed, HOLD publishes NOTHING (see
-        # _run) -- the pack cannot discharge anyway, and writing
-        # house-load estimates only made it trickle-charge/deficit-
-        # swing around the estimate lag. Multi RS has no SD gate ->
-        # gate_enforced False keeps the protective HOLD publishing.
+        # SD discharge-gate state pushed by the cycle. Kept for API
+        # compatibility; HOLD itself is grid-neutral 0 W regardless of
+        # the gate (see _run). The gate is driven by set_discharge_gate
+        # in the Victron unit from the reserve boundary / price rules.
         self._demand_gate_open = False
         self._demand_gate_enforced = True
         self._terminating = False
@@ -369,8 +370,9 @@ class SetpointKeeper:
                           reachable (see griddemand.effective_shaving_
                           cap_w); clamped to hard_limit_w in _run.
           gate_open       SD discharge gate currently open (planned
-                          discharge or shaving demand). With the gate
-                          enforced and closed, HOLD stays silent.
+                          discharge, shaving demand or house supply
+                          above the reserve boundary). HOLD itself
+                          always publishes grid-neutral 0 W.
           gate_enforced   this device has the SD discharge gate
                           (VE.Bus; False for Multi RS keeper-only).
         """
@@ -503,19 +505,18 @@ class SetpointKeeper:
                 else:
                     mode = MODE_NONE
             elif mode == MODE_HOLD:
-                if demand_gate_enforced and not demand_gate_open:
-                    # Idle with the SD gate closed: publish NOTHING.
-                    # The last setpoint decays to the persisted
-                    # AcPowerSetPoint; with the gate closed the pack
-                    # cannot discharge anyway (and at night PV is 0
-                    # and everything comes from the grid regardless),
-                    # while the house-estimate setpoint only made the
-                    # battery trickle-swing around the estimate lag.
-                    mode = MODE_NONE
-                else:
-                    house = self._sum(self._consumption_topics, "consumption")
-                    pv = self._sum(self._pv_topics, "pv")
-                    target = max(0.0, house - pv)
+                # Grid-neutral hold (2026-12-29): publish 0 W, with NO
+                # house-load estimate and NO silence. The old estimate
+                # (house - pv) forced grid import whenever PV < house;
+                # silence (f0d8c1c) let the setpoint decay to the
+                # persisted AcPowerSetPoint (-10 W), exporting PV
+                # surplus instead of charging the pack. With 0 W:
+                # PV surplus always charges the pack, and whenever the
+                # SD discharge gate is open the pack serves the house
+                # (grid only covers the remainder). No grid charging
+                # outside charge windows, and no trickle swings at
+                # night (a constant 0 W never oscillates).
+                target = 0.0
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower

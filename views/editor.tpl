@@ -30,7 +30,6 @@
                     "cheaper_cluster_min_reserve_hours",
                     "skip_charge_for_upcoming_negative_prices",
                     "smart_discharge_priority_to_expensive_hours",
-                    "pv_headroom_discharge_start_soc",
                     "delay_grid_charging_below_active_soc_limit",
                     "discharge_fallthrough_on_charge_veto",
                 ]
@@ -115,7 +114,6 @@
                     "cheaper_cluster_min_reserve_hours": "Cheaper-block reserve (h)",
                     "skip_charge_for_upcoming_negative_prices": "Skip for upcoming negative prices",
                     "smart_discharge_priority_to_expensive_hours": "Discharge priority to expensive hours",
-                    "pv_headroom_discharge_start_soc": "PV headroom discharge start SOC (%) - 0 = off",
                     "delay_grid_charging_below_active_soc_limit": "Delay charging below Active SOC Limit",
                     "discharge_fallthrough_on_charge_veto": "Discharge fall-through on charge veto",
                     # Solar adjustment
