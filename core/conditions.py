@@ -93,6 +93,9 @@ class Conditions:
         # "Abort discharge while charging is allowed" lambda when
         # discharge_fallthrough_on_charge_veto is on.
         self.charging_window_vetoed = False
+        # Reason of this cycle's charging abort, used to correct the
+        # discharge-abort label when charging was actually vetoed.
+        self._charging_veto_reason = None
         self.conditions_by_operation_mode = {
             mode: {} for mode in self.available_operation_modes
         }
@@ -3337,6 +3340,7 @@ class Conditions:
         # reads this cycle's truth, never a stale one.
         if operation_mode == "charging":
             self.charging_window_vetoed = False
+            self._charging_veto_reason = None
 
         matched = False
         for key, func in self.conditions_by_operation_mode.get(
@@ -3393,7 +3397,22 @@ class Conditions:
                 if _result:
                     condition_result.execute = False
                     condition_result.condition = key
+                    if (operation_mode == "discharging"
+                            and key ==
+                            "Abort discharge while charging is allowed"
+                            and self._charging_veto_reason):
+                        # Charging did NOT actually run: its shot was
+                        # vetoed one step earlier (e.g. SOC target
+                        # reached). Reporting "charging is allowed"
+                        # right below "Abort charge ..." is misleading;
+                        # discharge stays paused (flag OFF behaviour
+                        # unchanged), but the label names the veto.
+                        condition_result.condition = (
+                            "Abort discharge - charge window vetoed "
+                            f"({self._charging_veto_reason})"
+                        )
                     if operation_mode == "charging":
+                        self._charging_veto_reason = key
                         # Vetoed charge shot. Fall-through discharge
                         # only while the bridge check holds; otherwise
                         # hold (grid serves the loads).
