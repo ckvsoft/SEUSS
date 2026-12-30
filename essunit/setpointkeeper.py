@@ -517,20 +517,20 @@ class SetpointKeeper:
                 else:
                     mode = MODE_NONE
             elif mode == MODE_HOLD:
-                # Grid-neutral hold with ADAPTIVE anti-export bias
-                # (2026-12-30, user demand: ZERO feed-in). The ESS
-                # loop cannot hold 0 W exactly -- it oscillates
-                # +/-50..70 W around the target, so a plain 0 W still
-                # exported PV surplus in the negative dips (observed
-                # live: -70 W while the pack charged 740 W). Regulate
-                # on the MEASURED grid sum instead: while the grid
-                # actually exports, raise the target by exactly the
-                # export (bounded); while it imports normally, decay
-                # the bias back toward 0. Net effect: grid stays at
-                # 0..+bias W (never feeds), and the bias only costs
-                # import while PV surplus exists -- at night it is 0
-                # and the grid simply serves the house (gate closed:
-                # the pack cannot and must not discharge).
+                # House-cover hold (user spec 2026-12-30, final):
+                # idle grid target = the full HOUSE load plus the
+                # anti-export bias. The grid then covers the house
+                # consumption exactly, and every PV surplus watt
+                # charges the pack (it has nowhere else to go --
+                # the target leaves no room for feed-in). This is
+                # what the user wants in cheap hours above the
+                # grid-charge SOC target ('Verbrauch aus dem Netz,
+                # PV alles in den Akku'; a neutral 0 W target let
+                # the PV serve the house through the pack loop and
+                # left the grid at a pointless 100-200 W import),
+                # and at night PV = 0 makes it identical to the old
+                # behaviour anyway (grid serves the house, gate
+                # closed: the pack never discharges at idle).
                 grid_net = self._grid_net()
                 if grid_net is not None:
                     # Feedforward from history: remember the deepest
@@ -560,7 +560,8 @@ class SetpointKeeper:
                         # can persist.
                         self._hold_bias_w = max(
                             0.0, self._hold_bias_w - 2.0)
-                target = 0.0 + self._hold_bias_w
+                house = self._sum(self._consumption_topics, "consumption")
+                target = house + self._hold_bias_w
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
