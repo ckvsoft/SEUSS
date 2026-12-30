@@ -1305,12 +1305,19 @@ class PowerConsumptionBase:
         battery_dt_wh = self.last_battery_value * time_diff
         if battery_dt_wh > 0:
             self.daily_battery_charge_wh += battery_dt_wh
-            # Grid portion of this tick's charging: PV serves the
-            # house first, only PV surplus charges free -- the rest
-            # of the charging energy came from the grid at the
-            # current price. This is the battery route's true cost.
-            _pv_surplus_wh = max(0.0, pv_wh - wh)
-            _grid_charged_wh = max(0.0, battery_dt_wh - _pv_surplus_wh)
+            # Grid portion of this tick's charging: PV covers the
+            # charging first -- only energy beyond what PV produced
+            # in this tick came from the grid. Dispatch-agnostic:
+            # under the tariff-aware HOLD (user rules 2026-12-30) the
+            # grid serves the house in cheap hours while ALL PV
+            # charges the pack, so the old "PV serves the house
+            # first, only the surplus charges free" model booked PV
+            # charging as grid cost whenever PV < house load
+            # (observed 2026-12-30: benefit -0.1338 EUR despite
+            # PV-only charging). The house's own grid import is
+            # accounted separately in energy_costs -- no double
+            # counting.
+            _grid_charged_wh = max(0.0, battery_dt_wh - pv_wh)
             self.daily_battery_grid_charge_cost += (
                 _grid_charged_wh / 1000.0) * float(self.current_price or 0)
             # Grid-charging power is now calibrated from whole charge
