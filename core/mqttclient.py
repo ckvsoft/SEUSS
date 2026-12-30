@@ -163,6 +163,29 @@ class PvInverterResults(MqttResult):
                 f"counting from now."
             )
             forward_start = forward_num
+        if forward_num < forward_start:
+            # Counter dropped below today's start: the inverter
+            # counter was reset or changed semantics mid-day (e.g. a
+            # virtual meter switching from a lifetime total to a
+            # daily counter; observed 2026-12-30: 6255.702 -> 2.731
+            # kWh read as "yield today: -6252971 Wh"). Re-baseline
+            # with the current reading so today's yield restarts at
+            # 0 instead of going negative -- the same guard the grid
+            # meter path (GridMetersResults.get_forward_kwh) has
+            # always had.
+            stats_manager_instance.remove_data(
+                "pvinverters", f"date_{custom_name}_forward_start")
+            stats_manager_instance.remove_data(
+                "pvinverters", f"{custom_name}_forward_start")
+            stats_manager_instance.insert_new_daily_status_data(
+                "pvinverters", f"{custom_name}_forward_start", forward_num)
+            self.logger.log.info(
+                f"PV inverter {custom_name}: forward counter dropped "
+                f"below today's start ({forward_num} < {forward_start}) "
+                "-- counter reset or semantics change; re-baselining, "
+                "today's yield restarts at 0."
+            )
+            forward_start = forward_num
         return float((forward_num - forward_start) * pi)
 
     def get_value(self, device_id, key, default=0.0):
