@@ -552,7 +552,14 @@ class SetpointKeeper:
                     while self._grid_dips and self._grid_dips[0][0] < cutoff:
                         self._grid_dips.pop(0)
                     deepest = min(v for _t, v in self._grid_dips)
-                    wanted = max(0.0, -deepest) + 15.0
+                    # Proportional margin (5% of the dip depth, 0
+                    # without a dip) -- the previous CONSTANT +15 W
+                    # margin was always present, even in calm periods,
+                    # and ran as a permanent 15 W import that charged
+                    # the pack in expensive hours: the recurring
+                    # 15-30 W "Ladegeist" that should read idle
+                    # (user 2026-12-30).
+                    wanted = max(0.0, -deepest) * 1.05
                     if wanted > self._hold_bias_w:
                         # Jump straight to the needed bias -- the
                         # plant cannot follow faster anyway, and the
