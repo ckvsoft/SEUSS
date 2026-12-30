@@ -249,10 +249,12 @@ class SetpointKeeper:
         # in the Victron unit from the reserve boundary / price rules.
         self._demand_gate_open = False
         self._demand_gate_enforced = True
-        # Anti-export bias (W) for the grid-neutral HOLD: raised to
-        # the measured export while the grid actually feeds in,
-        # decayed while it imports -- see MODE_HOLD in _run.
+        # Anti-export bias (W) for the grid-neutral HOLD: tracks the
+        # deepest measured grid dip (load-switch transients the ESS
+        # cannot follow fast enough) and presets the target above it;
+        # decays slowly when the grid imports -- see MODE_HOLD/_run.
         self._hold_bias_w = 0.0
+        self._grid_dips = []  # [(ts, grid_net)] rolling 120s window
         self._terminating = False
         self._wake = threading.Event()
 
@@ -530,12 +532,34 @@ class SetpointKeeper:
                 # and the grid simply serves the house (gate closed:
                 # the pack cannot and must not discharge).
                 grid_net = self._grid_net()
-                if grid_net is not None and grid_net < 0.0:
-                    self._hold_bias_w = min(
-                        250.0, max(0.0, -grid_net))
-                else:
-                    self._hold_bias_w = max(
-                        0.0, self._hold_bias_w - 10.0)
+                if grid_net is not None:
+                    # Feedforward from history: remember the deepest
+                    # grid dip of the last 120s. The dips are load-
+                    # switch transients the ESS loop cannot follow
+                    # fast enough -- ramping the bias up 20W/tick
+                    # reacted too slowly (user: unusable delay), and
+                    # mirroring the instantaneous export never
+                    # settled. Presetting the bias to the KNOWN dip
+                    # depth + margin cancels the NEXT transient before
+                    # it happens.
+                    now = time.time()
+                    self._grid_dips.append((now, grid_net))
+                    cutoff = now - 120.0
+                    while self._grid_dips and self._grid_dips[0][0] < cutoff:
+                        self._grid_dips.pop(0)
+                    deepest = min(v for _t, v in self._grid_dips)
+                    wanted = max(0.0, -deepest) + 15.0
+                    if wanted > self._hold_bias_w:
+                        # Jump straight to the needed bias -- the
+                        # plant cannot follow faster anyway, and the
+                        # next dip is due within seconds.
+                        self._hold_bias_w = min(250.0, wanted)
+                    else:
+                        # Release slowly (2W/tick) so a following,
+                        # deeper dip re-raises it before any export
+                        # can persist.
+                        self._hold_bias_w = max(
+                            0.0, self._hold_bias_w - 2.0)
                 target = 0.0 + self._hold_bias_w
 
             # Peak-shaving: when the battery may shave and the load alone
