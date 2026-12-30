@@ -3228,6 +3228,21 @@ class Conditions:
                 kind_dict = {}
             kind_dict[today] = int(kind_dict.get(today, 0)) + 1
             by_day[kind] = kind_dict
+            # Prune with the configured retention (audit 2026-12-30):
+            # these per-kind per-day dicts grew forever otherwise.
+            try:
+                retention = int(getattr(
+                    self.config, "stats_history_retention_days", 400) or 400)
+                from datetime import date as _d, timedelta as _td
+                cutoff = (_d.today() - _td(days=retention)).isoformat()
+                for k in list(by_day.keys()):
+                    kd = by_day.get(k)
+                    if isinstance(kd, dict):
+                        for day_key in [d for d in kd.keys()
+                                        if isinstance(d, str) and d < cutoff]:
+                            del kd[day_key]
+            except Exception:
+                pass
             # Use save_data=True so the counter survives an unexpected
             # restart between now and the next reguler save. Aborts
             # fire infrequently enough that the disk write is cheap.

@@ -757,7 +757,11 @@ class SEUSSWeb:
         strategy = getattr(self.config, "charging_strategy", "cap")
         ess_state = self._ess_state or {}
         economic = ess_state.get("economic") or {}
-        charging_now = ess_state.get("state") == "charging"
+        # The BUY decision, not the physical flow: since the state
+        # mirrors the live battery flow (2026-12-30), "charging" also
+        # covers a passive PV surplus charge -- external consumers
+        # asking "is SEUSS buying power now?" need the decision.
+        charging_now = bool(ess_state.get("charging_decision"))
 
         response.content_type = 'application/json'
         return json.dumps({
@@ -2515,8 +2519,11 @@ class SEUSSWeb:
     def update_log(self):
         reader = LogReader()
 
-        hide_debug = False if request.query.get("hide_debug") == 'true' else True  # her we need the reverse
-        log_content = reader.get_log_data_for_frontend(hide_debug)
+        # The query key is 'hide_debug' (hide_debug=true -> debug lines
+        # hidden); the reader parameter is show_debug -- same value,
+        # honest names (audit 2026-12-30, behaviour unchanged).
+        show_debug = request.query.get("hide_debug") != 'true'
+        log_content = reader.get_log_data_for_frontend(show_debug)
 
         return log_content
 
@@ -2633,7 +2640,15 @@ class SEUSSWeb:
 
         unit_id = Config.get_unit_id(config)
         if not self._is_hex(unit_id):
-            config['ess_unit'][0]['unit_id'] = Config.find_venus_unique_id()
+            # Guard the empty ess_unit list (IndexError -> 500, audit
+            # 2026-12-30) and never let the Venus probe kill the page.
+            if not config.get('ess_unit'):
+                config['ess_unit'] = [{}]
+            try:
+                config['ess_unit'][0]['unit_id'] = Config.find_venus_unique_id()
+            except Exception as probe_exc:
+                self.logger.log.debug(
+                    f"find_venus_unique_id probe failed: {probe_exc}")
         config = Utils.decode_passwords_from_base64(config)
         json_object = json.dumps(config, indent=2)
         return template('editor', config=config, json_config=json_object, tooltips=tooltips, names=names, base_path=self.base_path, instance_label=self._instance_info()[0], instance_mode=self._instance_info()[1],
@@ -2668,7 +2683,11 @@ class SEUSSWeb:
                 if section not in new_config:
                     new_config[section] = []
 
-                entry = next(e for e in new_config[section])
+                # Empty/new section: skip instead of StopIteration ->
+                # HTTP 500 on save (audit 2026-12-30).
+                entry = next(iter(new_config[section]), None)
+                if entry is None:
+                    continue
                 # Update the field value
                 key = split_key[1]
                 if self._is_numeric(value) and key not in self.STRING_FIELDS:

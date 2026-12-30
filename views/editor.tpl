@@ -408,7 +408,7 @@
 
     % include('footer')
 
-    <script src="static/js/editor.js"></script>
+    <script src="{{base_path}}/static/js/editor.js"></script>
     <script>
         var config = {{ !json_config }};
         var tooltips = {{ !tooltips }};

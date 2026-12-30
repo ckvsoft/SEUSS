@@ -679,12 +679,15 @@ class SetpointKeeper:
         actively drain the pack in HOLD), one WARN per 5 min."""
         with self._latest_lock:
             now = time.time()
-            vals = [max(0.0, self._latest.get(t, (0.0, 0.0))[0])
-                    for t in topics]
+            # A topic that NEVER delivered is stale too (audit
+            # 2026-12-30): the old check only flagged topics that had
+            # delivered once and then went quiet, so an absent phase
+            # silently contributed 0 W without any warning.
+            raw = [self._latest.get(t) for t in topics]
+            vals = [max(0.0, (v or (0.0, 0.0))[0]) for v in raw]
             stale = any(
-                ts and (now - ts) > _FRESH_WINDOW_S
-                for ts in (self._latest.get(t, (0.0, 0.0))[1]
-                           for t in topics))
+                v is None or (v[1] and (now - v[1]) > _FRESH_WINDOW_S)
+                for v in raw)
         if stale and (now - getattr(self, "_stale_warn_at", 0.0)) > 300.0:
             self._stale_warn_at = now
             self.logger.log.warning(

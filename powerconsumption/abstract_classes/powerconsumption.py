@@ -1207,16 +1207,14 @@ class PowerConsumptionBase:
         # real measurement gap. Refresh the baseline and skip
         # integration for this tick.
         if time_diff > (60.0 / 3600.0):
-            self.logger.log.info(
-                f"Skipping integration for first tick after pause "
-                f"(gap={time_diff*3600:.0f}s); resetting baseline."
-            )
-            self.last_value = power
-            self.last_grid_value = grid_power
-            self.last_pv_value = pv_power or 0
-            self.last_battery_value = battery_power or 0
-            self.last_time = timestamp
-            return
+            # Cap instead of drop (audit 2026-12-30): Venus publishes
+            # on change, so a quiet interval is NOT a restart -- the
+            # old full drop lost that energy from every daily counter
+            # whenever no subscribed topic flapped for a minute.
+            # Integrate at most 60 s with the last values; for a real
+            # restart that is one stale minute instead of a hole, and
+            # the tick itself refreshes the baselines below.
+            time_diff = 60.0 / 3600.0
 
         # Grid demand tracker (demand charge): feed the PREVIOUS
         # sample's grid import (import side only) so the integration
@@ -1520,6 +1518,17 @@ class PowerConsumptionBase:
             self.battery_pv_charge_wh_by_day[today_iso_new] = 0
             self.battery_grid_charge_wh_by_day[today_iso_new] = 0
             self.energy_costs_by_day[today_iso_new] = 0
+            # The remaining by_day dicts were never seeded (audit
+            # 2026-12-30): the mirror block above runs BEFORE the day
+            # check, so yesterday's running total showed up as
+            # "today" until the next MQTT tick (and persisted across
+            # a crash in that window). Seed them all.
+            self.loss_wh_by_day[today_iso_new] = 0
+            self.imbalance_wh_by_day[today_iso_new] = 0
+            self.battery_grid_charge_cost_by_day[today_iso_new] = 0
+            self.battery_avoided_cost_by_day[today_iso_new] = 0
+            self.pv_estimated_wh_by_day[today_iso_new] = 0
+            self.energy_costs_shadow_by_day[today_iso_new] = 0
             # The 24-slot hourly array also needs a fresh slate,
             # otherwise save_hour() only ever overwrites the SLOT for
             # the hour that just finished, leaving the other 23 slots

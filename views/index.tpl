@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{get('instance_label','SEUSS')}} — Status Info</title>
-    <link rel="stylesheet" type="text/css" href="static/styles.css">
+    <link rel="stylesheet" type="text/css" href="{{base_path}}/static/styles.css">
     <link rel="shortcut icon" href="{{base_path}}/static/favicon.ico" />
 </head>
 <body>

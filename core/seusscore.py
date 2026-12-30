@@ -992,6 +992,10 @@ class SEUSS:
 
         payload = {
             "state": state,
+            # The economic BUY decision, independent of the flow-
+            # mirroring "state" (see /api/prices charging_now).
+            "charging_decision": bool(
+                charge_result.execute and not overlay_active),
             "battery_flow_w": battery_flow_w,
             "charge_condition": charge_result.condition,
             "discharge_condition": discharge_result.condition,

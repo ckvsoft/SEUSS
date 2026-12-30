@@ -767,17 +767,31 @@ class Victron(ESSUnit):
         return "mqtt{}.victronenergy.com".format(broker_index)
 
     def _get_data(self):
+        # ONE connection for the whole read pass (audit 2026-12-30):
+        # the old three separate connect/subscribe/disconnect
+        # round-trips per evaluation cycle hammered the broker.
         with MqttClient(
                 self.mqtt_config) as mqtt:
             self._gridmeters(mqtt)
-        with MqttClient(
-                self.mqtt_config) as mqtt:
             self._inverters(mqtt)
 
-        with MqttClient(
-                self.mqtt_config) as mqtt:
-
             instance = self._get_battery_instance(mqtt)
+            if instance is None:
+                # No active battery on the bus: subscribing the
+                # literal 'battery/None/...' topics silently zeroed
+                # every voltage/capacity read and with it all Wh math
+                # (audit 2026-12-30) -- skip them loudly instead.
+                self.logger.log.warning(
+                    "No battery instance on the bus -- skipping the "
+                    "battery voltage/capacity topics this cycle.")
+                battery_topics = []
+            else:
+                battery_topics = [
+                    f"Battery:N/{self.unit_id}/battery/{instance}/Dc/0/Voltage",
+                    f"Battery:N/{self.unit_id}/battery/{instance}/Capacity",
+                    f"Battery:N/{self.unit_id}/battery/{instance}/InstalledCapacity",
+                    f"CCL:N/{self.unit_id}/battery/{instance}/Info/MaxChargeCurrent",
+                ]
             topics_to_subscribe = [
                 f"Schedule:N/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Day",
                 f"Schedule:N/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/Schedule/Charge/0/Duration",
@@ -788,13 +802,9 @@ class Victron(ESSUnit):
                 f"DisCharge:N/{self.unit_id}/settings/0/Settings/CGwacs/MaxDischargePower",
                 f"Hub4:N/{self.unit_id}/hub4/0/ProductName",
                 f"Battery:N/{self.unit_id}/settings/0/Settings/CGwacs/BatteryLife/MinimumSocLimit",
-                f"Battery:N/{self.unit_id}/battery/{instance}/Dc/0/Voltage",
-                f"Battery:N/{self.unit_id}/battery/{instance}/Capacity",
-                f"Battery:N/{self.unit_id}/battery/{instance}/InstalledCapacity",
                 f"ChargeCap:N/{self.unit_id}/settings/0/Settings/SystemSetup/MaxChargeCurrent",
-                f"CCL:N/{self.unit_id}/battery/{instance}/Info/MaxChargeCurrent",
                 f"Firmware:N/{self.unit_id}/platform/0/Firmware/Installed/Version"
-            ]
+            ] + battery_topics
 
             rc = mqtt.subscribe_multiple(self.subsribers, topics_to_subscribe)
             if rc == 0:

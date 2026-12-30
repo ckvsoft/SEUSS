@@ -116,8 +116,26 @@ class Entsoe(MarketData):
             return []
 
     def _make_url(self) -> str:
-        start_date_str = self.getdata_start_datetime.strftime('%Y%m%d%H00')
-        end_date_str = self.getdata_end_datetime.strftime('%Y%m%d%H00')
+        # The ENTSO-E API interprets periodStart/periodEnd as UTC; the
+        # base class builds the window from naive LOCAL datetimes, so
+        # the window was shifted by the zone offset (1-2 h late) and
+        # only kept working because the multi-day window still
+        # overlapped the business day (audit 2026-12-30). Interpret
+        # the naive values in the CONFIGURED zone and convert.
+        try:
+            from core.timeutilities import TimeUtilities
+            from datetime import datetime as _dt
+            _start = TimeUtilities.TZ.localize(
+                self.getdata_start_datetime.replace(tzinfo=None))
+            _end = TimeUtilities.TZ.localize(
+                self.getdata_end_datetime.replace(tzinfo=None))
+            start_date_str = _start.astimezone(
+                timezone.utc).strftime('%Y%m%d%H00')
+            end_date_str = _end.astimezone(
+                timezone.utc).strftime('%Y%m%d%H00')
+        except Exception:
+            start_date_str = self.getdata_start_datetime.strftime('%Y%m%d%H00')
+            end_date_str = self.getdata_end_datetime.strftime('%Y%m%d%H00')
 
         url = (
             f"https://web-api.tp.entsoe.eu/api?"
