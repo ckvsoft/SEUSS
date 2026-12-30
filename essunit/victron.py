@@ -313,6 +313,19 @@ class Victron(ESSUnit):
         return soc
 
     def get_scheduler_soc(self):
+        # A DISARMED scheduled charge (Day < 0, e.g. the -7 SEUSS's
+        # classic backend used to write) leaves its SOC value stored
+        # in the GX. Using that leftover as a charge target blocked
+        # every cheap-hour window ("SOC target reached" at 71 % vs a
+        # stale 70 %, observed live 2026-12-30) -- with the scheduler
+        # inactive there IS no target, so return None; all callers
+        # treat None as "no SOC target" and charge windows run.
+        day = self._process_result(self.subsribers.get('Schedule', 'Day'))
+        if isinstance(day, (int, float)) and day < 0:
+            self.logger.log.info(
+                f"{self._name} Scheduler SOC ignored: scheduled charge "
+                f"disarmed (Day={day}).")
+            return None
         soc = self._process_result(self.subsribers.get('Schedule', 'Soc'))
         self.logger.log.info(f"{self._name} Scheduler SOC: {soc}%")
         return soc
