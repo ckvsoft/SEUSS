@@ -332,15 +332,12 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
 
     def run(self):
         """Main thread logic"""
-        # update_config() can leave the client unconnected (its
-        # connect failed, exception path) -- guard instead of raising
-        # AttributeError/NetworkRuntimeError on a dead socket (audit
-        # 2026-12-30).
-        if not self.client or not self.client.is_connected():
-            self.logger.log.error(
-                "MQTT client not connected in run() -- subscriptions "
-                "skipped.")
-            return
+        # NO connection guard here (reverted 2026-12-30): paho's
+        # is_connected() stays False until the network loop (started
+        # BELOW in this very method) has processed CONNACK -- a guard
+        # at this point bails out on EVERY start and kills the whole
+        # data pipeline ("kein einziger Wert mehr"). The original
+        # unguarded flow is correct.
         self.client.unsubscribe("#")
         for topic in self.data_topics.values():
             self.logger.log.debug(f"Subscribing to topic: {topic}")
