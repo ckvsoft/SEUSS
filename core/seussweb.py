@@ -528,7 +528,7 @@ class SEUSSWeb:
             except Exception:
                 _live_batt = None
             if isinstance(_live_batt, dict):
-                for _k in ("battery_flow_w", "soc_percent"):
+                for _k in ("battery_flow_w", "soc_percent", "state"):
                     _v = _live_batt.get(_k)
                     if _v is not None:
                         state[_k] = _v

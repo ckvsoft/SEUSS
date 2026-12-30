@@ -721,7 +721,18 @@ class SEUSS:
             flow = getattr(pc, "last_battery_value", None)
         if flow is not None:
             try:
-                out["battery_flow_w"] = round(float(flow), 0)
+                flow = round(float(flow), 0)
+                out["battery_flow_w"] = flow
+                # State from the SAME live flow: the cycle snapshot's
+                # state can contradict it for up to 5 minutes at a
+                # direction change (both Charge and Discharge showed
+                # "active (137 W)", user 2026-12-30). The flow
+                # dominates whenever it is decisive (>50 W); otherwise
+                # the cycle's decision state stays untouched.
+                if flow > 50:
+                    out["state"] = "charging"
+                elif flow < -50:
+                    out["state"] = "discharging"
             except (TypeError, ValueError):
                 pass
         soc = getattr(pc, "soc", None)
