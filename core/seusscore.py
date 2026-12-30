@@ -76,6 +76,16 @@ class SEUSS:
         except Exception as e:
             self.logger.log.debug(
                 f"grid-demand live-status wiring failed: {e}")
+        # LIVE battery flow/SOC for /api/battery (see
+        # SEUSSWeb.set_battery_live_provider): same pattern as the
+        # grid-demand overlay -- per-request freshness instead of the
+        # 5-minute cycle snapshot.
+        try:
+            self.seuss_web.set_battery_live_provider(
+                self._live_battery_status)
+        except Exception as e:
+            self.logger.log.debug(
+                f"battery live-status wiring failed: {e}")
         self.power_consumption_manager = PowerConsumptionManager()
         self.statsmanager = StatsManager()
         self.statsmanager.remove_unused_datagroups()
@@ -695,6 +705,32 @@ class SEUSS:
         if tracker is None:
             return None
         return tracker.get_status()
+
+    def _live_battery_status(self):
+        """Fresh battery flow (W) and SOC (%) for the web layer (runs
+        in the bottle thread): the MQTT thread refreshes
+        P_DC_consumption_Battery and soc ~1/s, so /api/battery can
+        serve them per request instead of the 5-minute cycle snapshot
+        (frozen -179 W display, user 2026-12-30)."""
+        pc = self.power_consumption_manager.get_instance()
+        if pc is None:
+            return None
+        out = {}
+        flow = getattr(pc, "P_DC_consumption_Battery", None)
+        if flow is None:
+            flow = getattr(pc, "last_battery_value", None)
+        if flow is not None:
+            try:
+                out["battery_flow_w"] = round(float(flow), 0)
+            except (TypeError, ValueError):
+                pass
+        soc = getattr(pc, "soc", None)
+        if soc is not None:
+            try:
+                out["soc_percent"] = round(float(soc), 1)
+            except (TypeError, ValueError):
+                pass
+        return out or None
 
     def _set_manual_feedin(self, watts):
         """

@@ -154,6 +154,11 @@ class SEUSSWeb:
         # look wild; api_battery overlays these LIVE measured values
         # (quarter average/elapsed/remaining, month peak) per request.
         self._grid_demand_status_provider = None
+        # LIVE battery flow/SOC provider for /api/battery (set by
+        # seusscore; see set_battery_live_provider): without it the
+        # payload's battery_flow_w is the 5-minute cycle snapshot
+        # and appears frozen between cycles (user 2026-12-30).
+        self._battery_live_provider = None
         # RAM-only freeze of past hours' charge decisions (green/olive),
         # keyed by ISO-date -> {hour: color}. Without it the chart
         # re-paints HISTORY with the current marginal: hours that were
@@ -329,6 +334,14 @@ class SEUSSWeb:
         fresh per request instead of the 5-minute cycle snapshot."""
         if callable(fn):
             self._grid_demand_status_provider = fn
+
+    def set_battery_live_provider(self, fn):
+        """Called by seusscore at startup: registers the callable
+        returning the LIVE battery flow (W) and SOC (%), fed
+        continuously by the MQTT thread, so api_battery serves them
+        fresh per request instead of the 5-minute cycle snapshot."""
+        if callable(fn):
+            self._battery_live_provider = fn
 
     def set_ess_state(self, state):
         """Called by seusscore after every evaluation cycle. Keeps the
@@ -506,6 +519,19 @@ class SEUSSWeb:
                 _gd = dict(state.get("grid_demand") or {})
                 _gd.update(_live_gd)
                 state["grid_demand"] = _gd
+        # LIVE battery flow / SOC over the cycle snapshot: the MQTT
+        # thread refreshes them ~1/s, the cycle snapshot only every
+        # 5 minutes -- the frozen -179 W display (user 2026-12-30).
+        if self._battery_live_provider is not None:
+            try:
+                _live_batt = self._battery_live_provider()
+            except Exception:
+                _live_batt = None
+            if isinstance(_live_batt, dict):
+                for _k in ("battery_flow_w", "soc_percent"):
+                    _v = _live_batt.get(_k)
+                    if _v is not None:
+                        state[_k] = _v
         _ilabel, _imode, _iuid = self._instance_info()
         state["instance_label"] = _ilabel
         state["instance_mode"] = _imode
