@@ -769,11 +769,15 @@ class SEUSS:
 
         # Actual battery power flow (Victron convention: positive =
         # charging, negative = discharging), read from the live MQTT
-        # integration. The UI uses it as the display fallback: under
-        # the tariff-aware HOLD the pack physically charges (PV) or
-        # discharges (house supply) while the economic conditions
-        # legitimately read "idle" -- showing "idle" for both then is
-        # misleading (user report 2026-12-30).
+        # integration. Under the tariff-aware HOLD the pack physically
+        # charges (PV surplus, cheap hours above the grid-charge
+        # target) or discharges (house supply, expensive hours above
+        # the reserve boundary) while the economic conditions
+        # legitimately read idle -- both the home page and external
+        # consumers (thermostat "Akku" line) showed a lying "idle"
+        # then (user report 2026-12-30). Mirror the real direction
+        # into the reported state (>50 W = charging, < -50 W =
+        # discharging), and expose the raw flow as battery_flow_w.
         battery_flow_w = None
         try:
             _pc_flow = self.power_consumption_manager.get_instance()
@@ -782,6 +786,12 @@ class SEUSS:
                     float(_pc_flow.last_battery_value or 0.0), 0)
         except Exception:
             battery_flow_w = None
+        if (state == "idle" and battery_flow_w is not None
+                and not overlay_active):
+            if battery_flow_w > 50:
+                state = "charging"
+            elif battery_flow_w < -50:
+                state = "discharging"
 
         economic = None
         if conditions_instance is not None and \
