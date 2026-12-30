@@ -202,6 +202,12 @@ class SetpointKeeper:
             f"N/{self.unit_id}/system/0/Ac/PvOnOutput/L{p}/Power"
             for p in (1, 2, 3)
         ]
+        # Grid phases are SIGNED here (+import / -export) -- the
+        # anti-export bias in MODE_HOLD regulates on this sum.
+        self._grid_topics = [
+            f"N/{self.unit_id}/system/0/Ac/Grid/L{p}/Power"
+            for p in (1, 2, 3)
+        ]
         self._read_reply_topic = self._read_reply_topic_for(
             self.unit_id, self.device_type)
         # The persisted grid setpoint (a SETTING of the system/user):
@@ -243,6 +249,10 @@ class SetpointKeeper:
         # in the Victron unit from the reserve boundary / price rules.
         self._demand_gate_open = False
         self._demand_gate_enforced = True
+        # Anti-export bias (W) for the grid-neutral HOLD: raised to
+        # the measured export while the grid actually feeds in,
+        # decayed while it imports -- see MODE_HOLD in _run.
+        self._hold_bias_w = 0.0
         self._terminating = False
         self._wake = threading.Event()
 
@@ -505,18 +515,28 @@ class SetpointKeeper:
                 else:
                     mode = MODE_NONE
             elif mode == MODE_HOLD:
-                # Grid-neutral hold (2026-12-29): publish 0 W, with NO
-                # house-load estimate and NO silence. The old estimate
-                # (house - pv) forced grid import whenever PV < house;
-                # silence (f0d8c1c) let the setpoint decay to the
-                # persisted AcPowerSetPoint (-10 W), exporting PV
-                # surplus instead of charging the pack. With 0 W:
-                # PV surplus always charges the pack, and whenever the
-                # SD discharge gate is open the pack serves the house
-                # (grid only covers the remainder). No grid charging
-                # outside charge windows, and no trickle swings at
-                # night (a constant 0 W never oscillates).
-                target = 0.0
+                # Grid-neutral hold with ADAPTIVE anti-export bias
+                # (2026-12-30, user demand: ZERO feed-in). The ESS
+                # loop cannot hold 0 W exactly -- it oscillates
+                # +/-50..70 W around the target, so a plain 0 W still
+                # exported PV surplus in the negative dips (observed
+                # live: -70 W while the pack charged 740 W). Regulate
+                # on the MEASURED grid sum instead: while the grid
+                # actually exports, raise the target by exactly the
+                # export (bounded); while it imports normally, decay
+                # the bias back toward 0. Net effect: grid stays at
+                # 0..+bias W (never feeds), and the bias only costs
+                # import while PV surplus exists -- at night it is 0
+                # and the grid simply serves the house (gate closed:
+                # the pack cannot and must not discharge).
+                grid_net = self._grid_net()
+                if grid_net is not None and grid_net < 0.0:
+                    self._hold_bias_w = min(
+                        250.0, max(0.0, -grid_net))
+                else:
+                    self._hold_bias_w = max(
+                        0.0, self._hold_bias_w - 10.0)
+                target = 0.0 + self._hold_bias_w
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
@@ -582,6 +602,18 @@ class SetpointKeeper:
                 "pinning last values.")
         return sum(vals)
 
+    def _grid_net(self):
+        """Signed grid sum (+import / -export) or None while no
+        phase value has ever arrived. Unlike _sum this must NOT
+        clamp negatives -- the anti-export bias regulates on them."""
+        with self._latest_lock:
+            raw = [self._latest.get(t) for t in self._grid_topics]
+        vals = [v for v in raw
+                if isinstance(v, tuple) and isinstance(v[0], (int, float))]
+        if not vals:
+            return None
+        return float(sum(v[0] for v in vals))
+
     def _ensure_client(self):
         with self._client_lock:
             if self._client is not None and self._client.is_connected():
@@ -620,6 +652,7 @@ class SetpointKeeper:
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         try:
             for topic in (self._consumption_topics + self._pv_topics
+                          + self._grid_topics
                           + [self._neutral_topic, self._read_reply_topic,
                              self._system_name_topic]):
                 client.subscribe(topic)
