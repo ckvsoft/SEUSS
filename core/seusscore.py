@@ -1241,7 +1241,8 @@ class SEUSS:
         try:
             essunit.set_demand_control(
                 hard, effective_charge_target_w, shaving, shaving_cap_w,
-                gate_open=bool(getattr(self, "_demand_gate_open", False)))
+                gate_open=bool(getattr(self, "_demand_gate_open", False)),
+                charge_block=bool(getattr(self, "_in_charge_block", False)))
         except Exception as e:
             self.logger.log.warning(f"Grid demand control failed: {e}")
 

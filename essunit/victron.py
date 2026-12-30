@@ -427,7 +427,8 @@ class Victron(ESSUnit):
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
                            shaving=False, shaving_cap_w=0.0,
-                           gate_open=False, gate_enforced=None):
+                           gate_open=False, gate_enforced=None,
+                           charge_block=False):
         """
         Grid demand limiter (demand charge) -> SetpointKeeper. hub4
         setpoint path only: the classic register backend does not own the
@@ -452,7 +453,8 @@ class Victron(ESSUnit):
                     getattr(self, "device_type", "vebus") != "multi_rs")
             self._keeper().set_demand_control(
                 hard_limit_w, charge_target_w, shaving, shaving_cap_w,
-                gate_open=gate_open, gate_enforced=gate_enforced)
+                gate_open=gate_open, gate_enforced=gate_enforced,
+                charge_block=charge_block)
             return True
         return False
 

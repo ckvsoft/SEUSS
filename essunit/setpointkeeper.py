@@ -255,6 +255,13 @@ class SetpointKeeper:
         # decays slowly when the grid imports -- see MODE_HOLD/_run.
         self._hold_bias_w = 0.0
         self._grid_dips = []  # [(ts, grid_net)] rolling 120s window
+        # True while the tariff's charge block (cheap hours) is active:
+        # HOLD covers the house load from the grid so every PV surplus
+        # watt charges the pack. False (expensive hours): grid-neutral
+        # HOLD -- PV serves the house first, the pack covers the
+        # deficit above the reserve boundary, the grid below it.
+        # Pushed each evaluation cycle via set_demand_control().
+        self._charge_block_hold = False
         self._terminating = False
         self._wake = threading.Event()
 
@@ -354,7 +361,8 @@ class SetpointKeeper:
 
     def set_demand_control(self, hard_limit_w=0.0, charge_target_w=0.0,
                            shaving=False, shaving_cap_w=0.0,
-                           gate_open=False, gate_enforced=True):
+                           gate_open=False, gate_enforced=True,
+                           charge_block=False):
         """
         Grid demand limiter (demand charge). Pushed by the evaluation
         cycle each tick (the keeper is a process singleton and does NOT
@@ -400,13 +408,20 @@ class SetpointKeeper:
                        or abs(shave_cap - self._demand_shaving_cap_w) > 0.5
                        or bool(shaving) != self._demand_shaving
                        or bool(gate_open) != self._demand_gate_open
-                       or bool(gate_enforced) != self._demand_gate_enforced)
+                       or bool(gate_enforced) != self._demand_gate_enforced
+                       or bool(charge_block) != self._charge_block_hold)
             self._demand_hard_w = hard
             self._demand_charge_w = charge
             self._demand_shaving = bool(shaving)
             self._demand_shaving_cap_w = shave_cap
             self._demand_gate_open = bool(gate_open)
             self._demand_gate_enforced = bool(gate_enforced)
+            # User rules 2026-12-30: inside the tariff's cheap hours
+            # (charge blocks) the grid covers the house (house-cover
+            # HOLD); outside them the hold is grid-neutral -- PV serves
+            # the house first, the pack covers the deficit above the
+            # reserve boundary (gate open), the grid below it.
+            self._charge_block_hold = bool(charge_block)
         if changed:
             cap_note = (f" (soft shave cap {shave_cap:.0f} W)"
                         if shave_cap > 0 and abs(shave_cap - hard) > 0.5
@@ -517,20 +532,9 @@ class SetpointKeeper:
                 else:
                     mode = MODE_NONE
             elif mode == MODE_HOLD:
-                # House-cover hold (user spec 2026-12-30, final):
-                # idle grid target = the full HOUSE load plus the
-                # anti-export bias. The grid then covers the house
-                # consumption exactly, and every PV surplus watt
-                # charges the pack (it has nowhere else to go --
-                # the target leaves no room for feed-in). This is
-                # what the user wants in cheap hours above the
-                # grid-charge SOC target ('Verbrauch aus dem Netz,
-                # PV alles in den Akku'; a neutral 0 W target let
-                # the PV serve the house through the pack loop and
-                # left the grid at a pointless 100-200 W import),
-                # and at night PV = 0 makes it identical to the old
-                # behaviour anyway (grid serves the house, gate
-                # closed: the pack never discharges at idle).
+                # Two hold shapes (user rules 2026-12-30, final);
+                # _charge_block_hold is pushed each evaluation cycle
+                # via set_demand_control():
                 grid_net = self._grid_net()
                 if grid_net is not None:
                     # Feedforward from history: remember the deepest
@@ -561,7 +565,22 @@ class SetpointKeeper:
                         self._hold_bias_w = max(
                             0.0, self._hold_bias_w - 2.0)
                 house = self._sum(self._consumption_topics, "consumption")
-                target = house + self._hold_bias_w
+                # User rules 2026-12-30 (final):
+                #   cheap hours (charge block): the grid covers the
+                #     house exactly -- every PV surplus watt charges
+                #     the pack; a full pack leaves only the surplus
+                #     the bias cannot absorb for feed-in.
+                #   expensive hours: grid-neutral -- PV serves the
+                #     house first, the pack covers the deficit above
+                #     the reserve boundary (SD gate open), the grid
+                #     below it (gate closed). At night (PV = 0) with
+                #     the gate closed this is identical to the old
+                #     behaviour: the grid serves the house and the
+                #     pack never discharges at idle below the floor.
+                if self._charge_block_hold:
+                    target = house + self._hold_bias_w
+                else:
+                    target = self._hold_bias_w
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
