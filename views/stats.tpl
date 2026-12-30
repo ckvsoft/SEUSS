@@ -452,9 +452,9 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
              title="Where today's battery charging energy came from: PV-charged vs grid-charged Wh. Attribution: PV covers the charging first; only energy beyond the PV production of a tick counts as grid-charged (dispatch-agnostic, correct for the tariff-aware hold).">
             <div class="label">Charge Source PV / Grid</div>
             <div class="value">
-                <span>{{ active.get('battery_pv_charge_wh', 0)|round(0)|int }}</span>
+                <span>{{ int(round(active.get('battery_pv_charge_wh', 0) or 0)) }}</span>
                 <span style="opacity:0.6">/</span>
-                <span>{{ active.get('battery_grid_charge_wh', 0)|round(0)|int }}</span>
+                <span>{{ int(round(active.get('battery_grid_charge_wh', 0) or 0)) }}</span>
                 <span class="unit">Wh</span>
             </div>
         </div>
@@ -771,8 +771,8 @@ full range: {{ "{:.4f}".format(active['cost_eur'] / 100.0) }} €
             </tr>
             <tr>
                 <td>Battery charge source (PV / grid, Wh)</td>
-                <td>{{ stats['today'].get('battery_pv_charge_wh', 0)|round(0)|int }} / {{ stats['today'].get('battery_grid_charge_wh', 0)|round(0)|int }}</td>
-                <td>{{ stats['yesterday'].get('battery_pv_charge_wh', 0)|round(0)|int }} / {{ stats['yesterday'].get('battery_grid_charge_wh', 0)|round(0)|int }}</td>
+                <td>{{ int(round(stats['today'].get('battery_pv_charge_wh', 0) or 0)) }} / {{ int(round(stats['today'].get('battery_grid_charge_wh', 0) or 0)) }}</td>
+                <td>{{ int(round(stats['yesterday'].get('battery_pv_charge_wh', 0) or 0)) }} / {{ int(round(stats['yesterday'].get('battery_grid_charge_wh', 0) or 0)) }}</td>
             </tr>
             <tr>
                 <td>Battery benefit vs direct grid (+ = battery paid off)</td>
