@@ -580,7 +580,19 @@ class SetpointKeeper:
                 if self._charge_block_hold:
                     target = house + self._hold_bias_w
                 else:
-                    target = self._hold_bias_w
+                    # Grid-neutral, but NEVER import more than the
+                    # house's uncovered need (house - PV): the bias
+                    # is pinned up to 250 W for 120 s after a load
+                    # dip, and with a small evening load the inverter
+                    # otherwise charges the difference from the grid
+                    # into the pack at expensive prices -- a permanent
+                    # 37-58 W "Laden" that should read idle (user
+                    # 2026-12-30). Clamped this way the bias only
+                    # reduces how much of the need the pack covers,
+                    # and with PV >= house the target is exactly 0.
+                    pv = self._sum(self._pv_topics, "pv")
+                    target = min(self._hold_bias_w,
+                                 max(0.0, house - pv))
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
