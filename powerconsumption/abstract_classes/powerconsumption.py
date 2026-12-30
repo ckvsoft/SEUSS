@@ -1529,6 +1529,14 @@ class PowerConsumptionBase:
             # today_arr[23]. Seed all 24 slots to 0 so only hours we
             # actually saw today contribute to the chart.
             self.hourly_wh_by_day[today_iso_new] = [0] * 24
+            # Reset the running hour accumulators too: the
+            # hour-change check below runs in the SAME tick and would
+            # otherwise call save_hour() with self.current_hour still
+            # 23 -- writing yesterday's full 23:00 total into the
+            # new day's freshly seeded slot 23 (audit 2026-12-30).
+            self.hourly_wh = 0
+            self.hour_grid_wh = 0
+            self.hourly_start_time = timestamp
             # And persist immediately so a restart in the first few
             # minutes of the new day doesn't restore yesterday's slot.
             self.save_data(force=True)

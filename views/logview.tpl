@@ -85,7 +85,12 @@
         }
 
         setInterval(() => {
-            const checkboxValue = document.getElementById('checkbox').checked;
+            // The checkbox only exists when debug lines are rendered
+            // (log_level == DEBUG); guard against null so the log
+            // page keeps refreshing on INFO/WARNING/ERROR installs
+            // instead of throwing every 2 s (audit 2026-12-30).
+            const cb = document.getElementById('checkbox');
+            const checkboxValue = cb ? cb.checked : false;
             manualRefresh(checkboxValue);
         }, 2000);
 

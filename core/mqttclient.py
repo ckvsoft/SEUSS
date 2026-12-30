@@ -266,11 +266,18 @@ class GridMetersResults(MqttResult):
         forward = self.get_forward_kwh(device_id)
         now = TimeUtilities.get_now()
 
-        midnight = datetime(now.year, now.month, now.day).astimezone(TimeUtilities.TZ)
+        # Midnight in the CONFIGURED zone (audit 2026-12-30): the old
+        # naive datetime(...).astimezone() converted from SYSTEM-local
+        # time (UTC on the Venus), shifting "hours since midnight" by
+        # the zone offset. Build it from the zone-aware now instead.
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         time_since_midnight = now - midnight
 
-        # Umwandlung der vergangenen Zeit in Stunden
-        hours_since_midnight = time_since_midnight.total_seconds() / 3600
+        # Umwandlung der vergangenen Zeit in Stunden -- mit einem
+        # Mindestwert, sonst dividiert der erste Tick nach Mitternacht
+        # durch ~0 (Stundenlauf der Marktdaten läuft auf minute==0).
+        hours_since_midnight = max(
+            0.25, time_since_midnight.total_seconds() / 3600)
         return forward / hours_since_midnight
 
     def get_value(self, device_id, key):

@@ -1111,7 +1111,12 @@ class SEUSS:
         self.no_data[0] += 1
         if essunit is not None:
             self.logger.log.info("There are currently no prices, so the charging mode is turned off.")
-            self._apply_discharge(essunit, "off")
+            # Copy-paste fix (audit 2026-12-30): this call went to
+            # _apply_discharge, so "charging off" never reached the
+            # charger and the off-call cancelled the discharge-on
+            # below -- with no prices the pack drained or charged on
+            # a stale state instead of both being set deliberately.
+            self._apply_charge(essunit, "off")
             self.logger.log.info("There are currently no prices, so the discharging mode is turned on.")
             self._apply_discharge(essunit, "on")
 

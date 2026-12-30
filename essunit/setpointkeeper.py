@@ -571,6 +571,12 @@ class SetpointKeeper:
                         # can persist.
                         self._hold_bias_w = max(
                             0.0, self._hold_bias_w - 2.0)
+                elif self._hold_bias_w > 0.0:
+                    # No (fresh) grid data -- never hold a stale bias:
+                    # a dead grid feed would otherwise pin a phantom
+                    # import forever (audit 2026-12-30). Decay it like
+                    # the calm-period release above.
+                    self._hold_bias_w = max(0.0, self._hold_bias_w - 2.0)
                 house = self._sum(self._consumption_topics, "consumption")
                 # User rules 2026-12-30 (final):
                 #   cheap hours (charge block): the grid covers the
@@ -667,12 +673,26 @@ class SetpointKeeper:
 
     def _grid_net(self):
         """Signed grid sum (+import / -export) or None while no
-        phase value has ever arrived. Unlike _sum this must NOT
-        clamp negatives -- the anti-export bias regulates on them."""
+        phase value has arrived -- or while EVERY phase value is
+        stale (> _FRESH_WINDOW_S): regulating the anti-export bias on
+        pinned old values would freeze it forever when the grid feed
+        dies (audit 2026-12-30). Unlike _sum this must NOT
+        clamp negatives -- the bias regulates on them."""
+        now = time.time()
         with self._latest_lock:
             raw = [self._latest.get(t) for t in self._grid_topics]
         vals = [v for v in raw
                 if isinstance(v, tuple) and isinstance(v[0], (int, float))]
+        if not vals:
+            return None
+        if all(v[1] and (now - v[1]) > _FRESH_WINDOW_S for v in vals):
+            if (now - getattr(self, "_stale_warn_at", 0.0)) > 300.0:
+                self._stale_warn_at = now
+                self.logger.log.warning(
+                    f"keeper: stale grid data >{int(_FRESH_WINDOW_S)}s "
+                    "-- not regulating the anti-export bias on it.")
+            return None
+        return float(sum(v[0] for v in vals))
         if not vals:
             return None
         return float(sum(v[0] for v in vals))
