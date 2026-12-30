@@ -767,6 +767,22 @@ class SEUSS:
         elif discharge_result.execute:
             state = "discharging"
 
+        # Actual battery power flow (Victron convention: positive =
+        # charging, negative = discharging), read from the live MQTT
+        # integration. The UI uses it as the display fallback: under
+        # the tariff-aware HOLD the pack physically charges (PV) or
+        # discharges (house supply) while the economic conditions
+        # legitimately read "idle" -- showing "idle" for both then is
+        # misleading (user report 2026-12-30).
+        battery_flow_w = None
+        try:
+            _pc_flow = self.power_consumption_manager.get_instance()
+            if _pc_flow is not None:
+                battery_flow_w = round(
+                    float(_pc_flow.last_battery_value or 0.0), 0)
+        except Exception:
+            battery_flow_w = None
+
         economic = None
         if conditions_instance is not None and \
                 hasattr(conditions_instance, "get_economic_info"):
@@ -861,6 +877,7 @@ class SEUSS:
 
         payload = {
             "state": state,
+            "battery_flow_w": battery_flow_w,
             "charge_condition": charge_result.condition,
             "discharge_condition": discharge_result.condition,
             "soc_percent": essunit.get_soc() if essunit is not None else None,
