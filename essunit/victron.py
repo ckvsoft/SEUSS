@@ -767,13 +767,22 @@ class Victron(ESSUnit):
         return "mqtt{}.victronenergy.com".format(broker_index)
 
     def _get_data(self):
-        # ONE connection for the whole read pass (audit 2026-12-30):
-        # the old three separate connect/subscribe/disconnect
-        # round-trips per evaluation cycle hammered the broker.
+        # NOTE (audit 2026-12-30, reverted same day): merging these
+        # into ONE connection breaks the read protocol -- MqttClient
+        # .subscribe() waits for the FIRST message of ANY active
+        # subscription, so with grid/# still subscribed the battery
+        # instance read consumed a grid power payload. Three separate
+        # connections is the contract; the churn is a known cost
+        # (proper fix: a persistent client with topic-routed waits).
         with MqttClient(
                 self.mqtt_config) as mqtt:
             self._gridmeters(mqtt)
+        with MqttClient(
+                self.mqtt_config) as mqtt:
             self._inverters(mqtt)
+
+        with MqttClient(
+                self.mqtt_config) as mqtt:
 
             instance = self._get_battery_instance(mqtt)
             if instance is None:
