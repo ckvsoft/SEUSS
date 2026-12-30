@@ -129,6 +129,27 @@ def get_keeper(mqtt_config, unit_id, logger=None,
         return keeper
 
 
+def retire_keepers(active_keys):
+    """Shutdown keepers whose "unit_id:device_type" key is no longer
+    active. A device_type change in the editor registers the new
+    keeper under a NEW key (new write topic) -- without this, the old
+    keeper thread keeps publishing to the old topic until process
+    restart: two writers, two topics (audit 2026-12-30). Called from
+    the evaluation thread after the config reload."""
+    with _REGISTRY_LOCK:
+        stale = [k for k in list(_KEEPERS.keys())
+                 if isinstance(k, str) and ":" in k and k not in active_keys]
+    for k in stale:
+        with _REGISTRY_LOCK:
+            keeper = _KEEPERS.pop(k, None)
+        if keeper is None:
+            continue
+        try:
+            keeper.shutdown()
+        except Exception:
+            pass
+
+
 def peek_keeper(unit_id, device_type="vebus"):
     """Return the existing keeper for unit_id WITHOUT creating one
     (or None). Read-only getters and the observation hands-off path use

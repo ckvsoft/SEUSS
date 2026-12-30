@@ -62,6 +62,12 @@ class SEUSS:
         # bridges to the process-wide SetpointKeeper singleton -- the
         # essunit instances die per cycle, the keeper does not.
         self._latest_essunit = None
+        # Config changes from the web editor are QUEUED here and
+        # applied inside the run_svs evaluation thread -- never
+        # processed in the config-save Timer thread, which raced
+        # the loop on items/essunits without any lock (audit
+        # 2026-12-30).
+        self._config_update_pending = None
         try:
             self.seuss_web.set_feedin_control(self._set_manual_feedin)
         except Exception as e:
@@ -104,6 +110,18 @@ class SEUSS:
         self.current_time = datetime.now()
 
     def handle_config_update(self, config_data):
+        """Observer callback (config-save Timer thread): only QUEUE the
+        update. The actual reload runs inside run_svs -- the old inline
+        load_configuration + run_markets raced the evaluation loop on
+        items / essunits / smartswitches without any lock (audit
+        2026-12-30)."""
+        self._config_update_pending = config_data
+        self.logger.log.info(
+            "Configuration change queued -- applied on the next "
+            "evaluation tick.")
+
+    def _process_config_update(self, config_data):
+        """Runs in the run_svs thread only (see handle_config_update)."""
         self.logger.log.info("Run checks while configuration was changed")
         self.load_configuration()
         # Shadow provider may have changed -- allow a fresh backfill
@@ -111,6 +129,22 @@ class SEUSS:
         self._shadow_backfill_done = False
         self.items.remove_all_items()
         self.smartswitches = SmartSwitchesManager()
+        # A device_type change in the editor registers the new keeper
+        # under a new key -- retire the old one instead of letting it
+        # publish to the old write topic until process restart
+        # (audit 2026-12-30).
+        try:
+            from essunit.setpointkeeper import retire_keepers
+            active_keys = set()
+            for unit in (self.config.config_data.get("ess_unit") or []):
+                if unit.get("enabled", True):
+                    from essunit.setpointkeeper import _normalize_device_type
+                    active_keys.add(
+                        f"{unit.get('unit_id')}:"
+                        f"{_normalize_device_type(unit.get('device_type'))}")
+            retire_keepers(active_keys)
+        except Exception as e:
+            self.logger.log.debug(f"keeper retirement check failed: {e}")
         self.run_markets()
 
     def run_markets(self):
@@ -270,7 +304,12 @@ class SEUSS:
             delay_active_soc_limit = self.config.config_data.get("delay_grid_charging_below_active_soc_limit", False)
             self.logger.log.debug(f"Active Soc Limit: {active_soc_limit} Soc: {soc}")
 
-            if delay_active_soc_limit and (soc if soc is not None else 0) < (active_soc_limit if active_soc_limit is not None else 0):
+            # soc is None (D-Bus hiccup) must SKIP the delay branch:
+            # the old 0-default made t_soc = None reach
+            # `t_soc < active_soc_limit` -> TypeError, aborting the
+            # whole evaluation cycle (audit 2026-12-30).
+            if (delay_active_soc_limit and soc is not None
+                    and soc < (active_soc_limit if active_soc_limit is not None else 0)):
                 check_limit = self.statsmanager.get_data("ess_unit", "soc_limit")
                 if check_limit is None:
                     self.statsmanager.set_status_data("ess_unit", "soc_limit", active_soc_limit, save_data=False)
@@ -358,6 +397,14 @@ class SEUSS:
         self.initialize_logging()
         self.config.observer.add_observer("seuss", self)
         lasttime_minute = None  # stays None so the first run fires immediately
+        # Hour latch for the market refresh (audit 2026-12-30): the old
+        # `minute == 0 and second == 5` test relied on hitting a
+        # 1-second window every hour -- one slow cycle (MQTT/D-Bus
+        # timeouts are seconds long) stepped over it and left the
+        # prices stale for a full hour. The latch fires on the FIRST
+        # loop iteration of each hour and retries while the item list
+        # is empty.
+        last_markets_hour = None
 
         try:
             while True:
@@ -372,8 +419,19 @@ class SEUSS:
                 try:
                     self.current_time = datetime.now()
 
-                    if (self.current_time.minute == 0 and self.current_time.second == 5) or self.items.get_item_count() == 0:
+                    # Queued config change from the editor: apply it in
+                    # THIS thread, never in the save Timer thread.
+                    if self._config_update_pending is not None:
+                        pending = self._config_update_pending
+                        self._config_update_pending = None
+                        self._process_config_update(pending)
+
+                    if ((self.current_time.minute == 0
+                          and self.current_time.strftime("%Y%m%d%H") != last_markets_hour)
+                            or self.items.get_item_count() == 0):
                         self.run_markets()
+                        if self.items and self.items.get_item_count() > 0:
+                            last_markets_hour = self.current_time.strftime("%Y%m%d%H")
                         if self.items:
                             next_hour = self.current_time.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
                             self.logger.log.info(f"Next price check at {next_hour.strftime('%H:%M')}")

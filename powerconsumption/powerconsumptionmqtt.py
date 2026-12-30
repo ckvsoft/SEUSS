@@ -81,7 +81,19 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
             if self._loop_running:
                 for topic in (self.data_topics or {}).values():
                     self.client.subscribe(topic)
-                threading.Thread(target=self.mqtt_loop, daemon=True).start()
+                # One loop thread, ever: a config change used to spawn
+                # ANOTHER loop_forever thread while the old one had
+                # not yet noticed the disconnect -- two threads on one
+                # socket (audit 2026-12-30).
+                if (getattr(self, "_loop_thread", None) is not None
+                        and self._loop_thread.is_alive()):
+                    self.logger.log.warning(
+                        "MQTT loop thread already running -- "
+                        "not starting a second one.")
+                else:
+                    self._loop_thread = threading.Thread(
+                        target=self.mqtt_loop, daemon=True)
+                    self._loop_thread.start()
         except socket.gaierror as e:
             self.logger.log.error(f"Network error: {e}. Broker hostname could not be resolved.")
         except ConnectionRefusedError as e:
@@ -320,6 +332,15 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
 
     def run(self):
         """Main thread logic"""
+        # update_config() can leave the client unconnected (its
+        # connect failed, exception path) -- guard instead of raising
+        # AttributeError/NetworkRuntimeError on a dead socket (audit
+        # 2026-12-30).
+        if not self.client or not self.client.is_connected():
+            self.logger.log.error(
+                "MQTT client not connected in run() -- subscriptions "
+                "skipped.")
+            return
         self.client.unsubscribe("#")
         for topic in self.data_topics.values():
             self.logger.log.debug(f"Subscribing to topic: {topic}")
@@ -328,9 +349,17 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
         self.keep_alive_running = True
         threading.Thread(target=self.send_keep_alive, daemon=True).start()
 
-        # Start MQTT loop in a separate thread
+        # Start MQTT loop in a separate thread -- exactly one
+        # (see update_config).
         self._loop_running = True
-        threading.Thread(target=self.mqtt_loop, daemon=True).start()
+        if (getattr(self, "_loop_thread", None) is not None
+                and self._loop_thread.is_alive()):
+            self.logger.log.warning(
+                "MQTT loop thread already running -- not starting a second one.")
+        else:
+            self._loop_thread = threading.Thread(
+                target=self.mqtt_loop, daemon=True)
+            self._loop_thread.start()
 
         # Wait until stop_event is set
         self.stop_event.wait()
