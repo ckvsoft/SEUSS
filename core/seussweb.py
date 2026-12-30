@@ -1093,6 +1093,10 @@ class SEUSSWeb:
             "powerconsumption", "battery_grid_charge_cost_by_day")
         batt_avoided_by_day = _get_dict(
             "powerconsumption", "battery_avoided_cost_by_day")
+        batt_pv_charge_by_day = _get_dict(
+            "powerconsumption", "battery_pv_charge_wh_by_day")
+        batt_grid_charge_by_day = _get_dict(
+            "powerconsumption", "battery_grid_charge_wh_by_day")
         # Today's per-hour cost dicts (for covered-hours comparison
         # on the first shadow day, when the shadow feed started
         # mid-day: active cost must then only count the hours that
@@ -1252,6 +1256,10 @@ class SEUSSWeb:
                     - (batt_grid_cost_by_day.get(iso_date, 0) or 0)
                     if batt_avoided_by_day.get(iso_date) is not None
                     else None),
+                "battery_pv_charge_wh": round(
+                    batt_pv_charge_by_day.get(iso_date, 0) or 0, 1),
+                "battery_grid_charge_wh": round(
+                    batt_grid_charge_by_day.get(iso_date, 0) or 0, 1),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": loss_by_day.get(iso_date, 0) or 0,
@@ -1363,6 +1371,12 @@ class SEUSSWeb:
                         for k in _batt_keys)
                     - sum((batt_grid_cost_by_day.get(k, 0) or 0)
                           for k in _batt_keys))
+            _pv_charge_sum = sum(
+                (batt_pv_charge_by_day.get(k, 0) or 0)
+                for k in _batt_keys) if _batt_keys else 0
+            _grid_charge_sum = sum(
+                (batt_grid_charge_by_day.get(k, 0) or 0)
+                for k in _batt_keys) if _batt_keys else 0
             # Full-scope flag for the range: every day with active
             # cost data in range also has shadow data (today counts
             # via the retro computation).
@@ -1387,6 +1401,8 @@ class SEUSSWeb:
                 "covered_cost_eur": _covered_cost,
                 "shadow_full": _shadow_full_range,
                 "battery_benefit_eur": _benefit_sum,
+                "battery_pv_charge_wh": round(_pv_charge_sum, 1),
+                "battery_grid_charge_wh": round(_grid_charge_sum, 1),
                 "cycles": round(cycles, 3),
                 "rte_pct": round(rte, 1),
                 "loss_wh": _sum_range(loss_by_day, start_iso, end_iso),

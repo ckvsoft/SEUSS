@@ -296,6 +296,8 @@ class PowerConsumptionMQTT(PowerConsumptionBase):
                             'pvD_est': round(getattr(self, 'daily_pv_estimated_wh', 0) or 0, 1),
                             'batteryChargeD': self.get_daily_battery_charge_wh(),
                             'batteryDischargeD': self.get_daily_battery_discharge_wh(),
+                            'batteryPvChargeD': round(getattr(self, 'daily_battery_pv_charge_wh', 0.0) or 0, 1),
+                            'batteryGridChargeD': round(getattr(self, 'daily_battery_grid_charge_wh', 0.0) or 0, 1),
                             'lossD': self.get_daily_loss_wh(),
                             'imbalanceD': self.get_daily_imbalance_wh(),
                             'soc' : self.soc

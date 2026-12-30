@@ -69,6 +69,7 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
                         <div id="gridH">Grid this hour: -</div>
                         <div id="pvD">PV today: -</div>
                         <div id="batteryChargeD">Battery charged today: -</div>
+                        <div id="batteryChargeSplitD">Charge source (PV / grid): -</div>
                         <div id="batteryDischargeD">Battery discharged today: -</div>
                         <div id="costs">Current Hour Costs: -</div>
                         <div id="total_costs_today">Total Costs Today: -</div>
@@ -269,6 +270,10 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
                         }
                     }
                     updateValue("batteryChargeD", "Battery charged today", data.batteryChargeD, "Wh");
+                    if (typeof data.batteryPvChargeD === "number" && typeof data.batteryGridChargeD === "number") {
+                        const splitEl = document.getElementById("batteryChargeSplitD");
+                        if (splitEl) splitEl.textContent = "Charge source (PV / grid): " + data.batteryPvChargeD.toFixed(0) + " / " + data.batteryGridChargeD.toFixed(0) + " Wh";
+                    }
                     updateValue("batteryDischargeD", "Battery discharged today", data.batteryDischargeD, "Wh");
                     if (data.soc !== undefined && data.soc !== null) {
                         document.getElementById("soc-value").textContent = data.soc.toFixed(0) + " %";

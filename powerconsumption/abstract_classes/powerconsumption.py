@@ -385,6 +385,12 @@ class PowerConsumptionBase:
         self.pv_wh_by_day = {}
         self.battery_charge_wh_by_day = {}
         self.battery_discharge_wh_by_day = {}
+        # PV-vs-grid split of the charging energy (Wh); the
+        # attribution is "PV covers the charging first" (see
+        # update()) -- only energy beyond the tick's PV production
+        # counts as grid-charged.
+        self.battery_pv_charge_wh_by_day = {}
+        self.battery_grid_charge_wh_by_day = {}
         # Battery-benefit accounting (cents): grid-charged energy
         # valued at charge-time price vs discharged energy valued
         # at discharge-time price (avoided direct-grid cost).
@@ -411,6 +417,8 @@ class PowerConsumptionBase:
         # "1234 Wh discharged" than "-1234".
         self.daily_battery_charge_wh = 0
         self.daily_battery_discharge_wh = 0
+        self.daily_battery_pv_charge_wh = 0.0
+        self.daily_battery_grid_charge_wh = 0.0
         self.daily_battery_grid_charge_cost = 0.0
         self.daily_battery_avoided_cost = 0.0
         # Battery session tracker. Tracks continuous charge/discharge
@@ -642,6 +650,10 @@ class PowerConsumptionBase:
             "powerconsumption", "daily_battery_grid_charge_cost") or 0.0
         self.daily_battery_avoided_cost = self.statsmanager.get_data(
             "powerconsumption", "daily_battery_avoided_cost") or 0.0
+        self.daily_battery_pv_charge_wh = self.statsmanager.get_data(
+            "powerconsumption", "daily_battery_pv_charge_wh") or 0.0
+        self.daily_battery_grid_charge_wh = self.statsmanager.get_data(
+            "powerconsumption", "daily_battery_grid_charge_wh") or 0.0
         self.daily_loss_wh = self.statsmanager.get_data(
             "powerconsumption", "daily_loss_wh") or 0.0
         self.daily_imbalance_wh = self.statsmanager.get_data(
@@ -765,6 +777,18 @@ class PowerConsumptionBase:
             k: v for k, v in raw_batt_avoided.items()
             if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
         }
+        raw_batt_pv_charge = self.statsmanager.get_data(
+            "powerconsumption", "battery_pv_charge_wh_by_day") or {}
+        raw_batt_grid_charge = self.statsmanager.get_data(
+            "powerconsumption", "battery_grid_charge_wh_by_day") or {}
+        self.battery_pv_charge_wh_by_day = {
+            k: v for k, v in raw_batt_pv_charge.items()
+            if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
+        }
+        self.battery_grid_charge_wh_by_day = {
+            k: v for k, v in raw_batt_grid_charge.items()
+            if isinstance(k, str) and len(k) == 10 and k.count("-") == 2
+        }
         # If neither split dict has data but the legacy throughput dict
         # does, split each day's value 50/50 as a one-time migration.
         # This is rough but lets the stats page show a sensible
@@ -847,6 +871,10 @@ class PowerConsumptionBase:
                  self.battery_grid_charge_cost_by_day),
                 ("daily_battery_avoided_cost",
                  self.battery_avoided_cost_by_day),
+                ("daily_battery_pv_charge_wh",
+                 self.battery_pv_charge_wh_by_day),
+                ("daily_battery_grid_charge_wh",
+                 self.battery_grid_charge_wh_by_day),
                 ("daily_loss_wh", self.loss_wh_by_day),
                 ("daily_imbalance_wh", self.imbalance_wh_by_day)):
             try:
@@ -868,6 +896,8 @@ class PowerConsumptionBase:
         self.statsmanager.set_status_data("powerconsumption","battery_discharge_wh_by_day", self.battery_discharge_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","battery_grid_charge_cost_by_day", self.battery_grid_charge_cost_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","battery_avoided_cost_by_day", self.battery_avoided_cost_by_day, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","battery_pv_charge_wh_by_day", self.battery_pv_charge_wh_by_day, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","battery_grid_charge_wh_by_day", self.battery_grid_charge_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","loss_wh_by_day", self.loss_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","imbalance_wh_by_day", self.imbalance_wh_by_day, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","hourly_wh", (self.hourly_wh, self.hourly_start_time), save_data=False)
@@ -888,6 +918,8 @@ class PowerConsumptionBase:
         self.statsmanager.set_status_data("powerconsumption","daily_battery_discharge_wh", self.daily_battery_discharge_wh, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","daily_battery_grid_charge_cost", self.daily_battery_grid_charge_cost, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","daily_battery_avoided_cost", self.daily_battery_avoided_cost, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","daily_battery_pv_charge_wh", self.daily_battery_pv_charge_wh, save_data=False)
+        self.statsmanager.set_status_data("powerconsumption","daily_battery_grid_charge_wh", self.daily_battery_grid_charge_wh, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","daily_loss_wh", self.daily_loss_wh, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","daily_imbalance_wh", self.daily_imbalance_wh, save_data=False)
         self.statsmanager.set_status_data("powerconsumption","loss_wh_by_hour_today", self.loss_wh_by_hour_today, save_data=False)
@@ -1005,6 +1037,10 @@ class PowerConsumptionBase:
             self.daily_battery_grid_charge_cost, 4)
         self.battery_avoided_cost_by_day[yesterday_iso] = round(
             self.daily_battery_avoided_cost, 4)
+        self.battery_pv_charge_wh_by_day[yesterday_iso] = round(
+            self.daily_battery_pv_charge_wh, 2)
+        self.battery_grid_charge_wh_by_day[yesterday_iso] = round(
+            self.daily_battery_grid_charge_wh, 2)
         self.loss_wh_by_day[yesterday_iso] = round(self.daily_loss_wh, 2)
         self.imbalance_wh_by_day[yesterday_iso] = round(self.daily_imbalance_wh, 2)
 
@@ -1053,6 +1089,8 @@ class PowerConsumptionBase:
             self.battery_discharge_wh_by_day,
             self.battery_grid_charge_cost_by_day,
             self.battery_avoided_cost_by_day,
+            self.battery_pv_charge_wh_by_day,
+            self.battery_grid_charge_wh_by_day,
             self.pv_estimated_wh_by_day,
             self.hourly_wh_by_day,
             self.loss_wh_by_day,
@@ -1318,6 +1356,9 @@ class PowerConsumptionBase:
             # accounted separately in energy_costs -- no double
             # counting.
             _grid_charged_wh = max(0.0, battery_dt_wh - pv_wh)
+            self.daily_battery_grid_charge_wh += _grid_charged_wh
+            self.daily_battery_pv_charge_wh += (
+                battery_dt_wh - _grid_charged_wh)
             self.daily_battery_grid_charge_cost += (
                 _grid_charged_wh / 1000.0) * float(self.current_price or 0)
             # Grid-charging power is now calibrated from whole charge
@@ -1419,6 +1460,10 @@ class PowerConsumptionBase:
         self.grid_export_wh_by_day[today_iso] = round(self.daily_grid_export_wh, 2)
         self.pv_wh_by_day[today_iso] = round(self.daily_pv_wh, 2)
         self.battery_charge_wh_by_day[today_iso] = round(self.daily_battery_charge_wh, 2)
+        self.battery_pv_charge_wh_by_day[today_iso] = round(
+            self.daily_battery_pv_charge_wh, 2)
+        self.battery_grid_charge_wh_by_day[today_iso] = round(
+            self.daily_battery_grid_charge_wh, 2)
         self.battery_discharge_wh_by_day[today_iso] = round(self.daily_battery_discharge_wh, 2)
         self.loss_wh_by_day[today_iso] = round(self.daily_loss_wh, 2)
         self.imbalance_wh_by_day[today_iso] = round(self.daily_imbalance_wh, 2)
@@ -1451,6 +1496,8 @@ class PowerConsumptionBase:
             self.daily_battery_discharge_wh = 0
             self.daily_battery_grid_charge_cost = 0.0
             self.daily_battery_avoided_cost = 0.0
+            self.daily_battery_pv_charge_wh = 0.0
+            self.daily_battery_grid_charge_wh = 0.0
             self.daily_loss_wh = 0
             self.daily_imbalance_wh = 0
             self.loss_wh_by_hour_today = {}
@@ -1470,6 +1517,8 @@ class PowerConsumptionBase:
             self.pv_wh_by_day[today_iso_new] = 0
             self.battery_charge_wh_by_day[today_iso_new] = 0
             self.battery_discharge_wh_by_day[today_iso_new] = 0
+            self.battery_pv_charge_wh_by_day[today_iso_new] = 0
+            self.battery_grid_charge_wh_by_day[today_iso_new] = 0
             self.energy_costs_by_day[today_iso_new] = 0
             # The 24-slot hourly array also needs a fresh slate,
             # otherwise save_hour() only ever overwrites the SLOT for
@@ -1903,6 +1952,8 @@ class PowerConsumptionBase:
         self.daily_battery_discharge_wh = 0
         self.daily_battery_grid_charge_cost = 0.0
         self.daily_battery_avoided_cost = 0.0
+        self.daily_battery_pv_charge_wh = 0.0
+        self.daily_battery_grid_charge_wh = 0.0
         self.daily_loss_wh = 0
         self.daily_imbalance_wh = 0
         self.loss_wh_by_hour_today = {}
