@@ -1241,8 +1241,15 @@ class SEUSS:
                 self._house_supply_gate_open_state = False
                 return False
             prev = bool(getattr(self, "_house_supply_gate_open_state", False))
+            # 0.1 % hysteresis (2026-12-31, user rule 2 wörtlich):
+            # the pack serves the house as soon as it is above the
+            # boundary (65.1 % on a 65 % floor). The previous 1 % band
+            # parked the pack exactly ON the line (66 % on 65) with
+            # the gate closed for hours -- grid served the house
+            # while the user's rules say the pack should. 0.1 % still
+            # prevents chatter on the line itself.
             self._house_supply_gate_open_state = (
-                soc > boundary + (0.0 if prev else 1.0))
+                soc > boundary + (0.0 if prev else 0.1))
             return self._house_supply_gate_open_state
         except (TypeError, ValueError, AttributeError):
             self._house_supply_gate_open_state = False

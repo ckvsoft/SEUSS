@@ -154,26 +154,29 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
         // candidate-cycling only matters during initial discovery.
         let wsLockedIn = false;
         let lastUpdatedHour = -1;  // Flag für die letzte aktualisierte Stunde
-        let lastUpdatedMinute = -1;  // Flag für die letzte aktualisierte Minute
+        let lastChartsRefreshMs = 0;  // Zeitstempel des letzten Chart-Refresh
 
         setInterval(function () {
             var currentDate = new Date();
             document.getElementById('datetime').innerHTML = 'Current date and time: ' + currentDate;
 
             var currentHour = currentDate.getHours();
-            var currentMinute = currentDate.getMinutes();
 
-            // Volle Stunde prüfen (aber nur einmal pro Stunde)
-            if (currentMinute === 0 && currentHour !== lastUpdatedHour) {
+            // Chart-Refresh ohne 1-Minuten-Fenster (Fix 2026-12-31):
+            // das alte `minute === 0` musste die exakte Minute 0
+            // treffen -- ein im Hintergrund gedrosselter Browser-Tab
+            // (Timer laufen dort nur noch minütlich/seltener)
+            // übersprang das Fenster komplett, und die Balken blie-
+            // ben stundenlang alt ("schon in billigen Stunden").
+            // Stattdessen: Laden, wenn die STUNDE wechselt oder der
+            // letzte Refresh mehr als 5 Minuten her ist -- das holt
+            // nach Tab-Wecken sofort nach und ist fensterunabhän-
+            // gig (gleiche Latch-Lösung wie am Server).
+            if (currentHour !== lastUpdatedHour ||
+                    Date.now() - lastChartsRefreshMs > 300000) {
                 updateCharts();
                 lastUpdatedHour = currentHour;
-                lastUpdatedMinute = currentMinute;
-            }
-
-            // Zwischen 13:00 und 14:00 Uhr zusätzlich alle 15 Minuten (13:00, 13:15, 13:30, 13:45)
-            if (currentHour === 13 && currentMinute % 15 === 0 && lastUpdatedMinute !== currentMinute) {
-                updateCharts();
-                lastUpdatedMinute = currentMinute;  // Speichert, dass diese Minute schon geupdatet wurde
+                lastChartsRefreshMs = Date.now();
             }
 
         }, 1000); // Jede Sekunde laufen lassen
