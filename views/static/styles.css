@@ -436,3 +436,44 @@ body.dark-mode .chart-text {
     font-size: 0.85em;
     color: #888;
 }
+
+/* ============================================================
+ * Mobile (max-width: 900px): stack the desktop flex rows and
+ * let the fixed-width chart SVGs shrink. Pure CSS, no
+ * template or JS change; the status page only (width-based).
+ * ============================================================ */
+@media (max-width: 900px) {
+    header {
+        flex-wrap: wrap;
+    }
+    .container {
+        flex-wrap: wrap;
+    }
+    .left,
+    .right {
+        flex: 1 1 100%;
+        width: 100%;
+        margin-right: 0;
+    }
+    form {
+        width: 100%;
+        max-width: none;
+    }
+    .legend-soc-container,
+    .realtime-container,
+    .feedin-row {
+        flex-wrap: wrap;
+    }
+    .realtime-left,
+    .realtime-right {
+        flex: 1 1 100%;
+    }
+    #soc-container {
+        flex: 1 1 100%;
+        min-width: 0;
+    }
+    svg {
+        max-width: 100%;
+        height: auto;
+    }
+}
