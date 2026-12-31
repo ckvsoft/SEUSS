@@ -1,5 +1,4 @@
 from core.config import Config
-from core.utils import Utils
 
 
 class LogReader:

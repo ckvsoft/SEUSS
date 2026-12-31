@@ -51,7 +51,6 @@ import pytz
 from core.config import Config
 from core.log import CustomLogger
 from core.statsmanager import StatsManager
-from solar.solardata import Solardata
 from solar.sunposition import sun_position, horizon_elevation
 
 

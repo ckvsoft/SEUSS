@@ -27,7 +27,7 @@
 
 from core.config import Config
 from enum import Enum
-from typing import Tuple, Union
+from typing import Tuple
 
 class EssUnitNameResolutionError(Exception):
     pass

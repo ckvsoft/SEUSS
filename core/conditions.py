@@ -2946,11 +2946,9 @@ class Conditions:
                 )
                 return False
 
-            grid_charge_w_raw = self.statsmanager.get_data(
-                "powerconsumption", "last_grid_charge_power_w"
-            )
             # New format {"w":..,"ts":..} (rolling 7-day peak) or legacy
-            # bare number. Use the helper so both paths stay consistent.
+            # bare number -- the helper reads it so both paths stay
+            # consistent (the dead pre-read above was removed).
             grid_charge_w = self._get_estimated_grid_charge_w()
             if grid_charge_w <= 0:
                 self.logger.log.info(
@@ -3257,73 +3255,6 @@ class Conditions:
             )
         except Exception as e:
             self.logger.log.debug(f"Skip-counter update failed: {e}")
-
-    def _find_next_cheaper_or_equal_charge_block(self):
-        """
-        From the pre-computed `_charge_blocks`, return the earliest
-        future (non-expired, non-currently-active) block whose average
-        price is <= the price level we'd be charging at right now.
-
-        "Right now's price level" is:
-          * the avg of the currently active charge block, if any;
-          * otherwise the current per-quarter price.
-
-        Returns None if no such block exists (current attempt is the
-        cheapest remaining option).
-        """
-        from datetime import datetime, timezone
-        now_utc = datetime.now(timezone.utc)
-
-        # Establish the price reference -- what would we be paying if
-        # we charged in this evaluation cycle?
-        active_block = None
-        for blk in self._charge_blocks:
-            if blk.is_active_now():
-                active_block = blk
-                break
-
-        if active_block is not None:
-            reference_price = active_block.get_avg_price(convert=False)
-        else:
-            cur = self.items.get_current_price(convert=False)
-            if cur is None:
-                return None
-            try:
-                reference_price = int(cur)
-            except (TypeError, ValueError):
-                return None
-
-        # Walk all future charge blocks, pick the earliest one that's
-        # cheaper or equal. We sort by start time so "earliest" actually
-        # means earliest -- the input list is greedy-by-price, not by
-        # time.
-        candidates = []
-        for blk in self._charge_blocks:
-            if blk is active_block:
-                continue
-            if blk.is_expired():
-                continue
-            blk_start = blk.get_start_datetime()
-            if blk_start is None:
-                continue
-            if blk_start.tzinfo is None:
-                blk_start = blk_start.replace(tzinfo=timezone.utc)
-            if blk_start <= now_utc:
-                # Active or already-started but not expired -- treat as
-                # "now" and skip (we'd be charging right now anyway if
-                # we wanted to).
-                continue
-            try:
-                if blk.get_avg_price(convert=False) <= reference_price:
-                    candidates.append((blk_start, blk))
-            except (TypeError, ValueError):
-                continue
-
-        if not candidates:
-            return None
-
-        candidates.sort(key=lambda pair: pair[0])
-        return candidates[0][1]
 
     def _current_quarter_above_hard_cap(self):
         """

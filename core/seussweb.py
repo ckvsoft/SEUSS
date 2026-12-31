@@ -184,10 +184,6 @@ class SEUSSWeb:
         self.config.load_config()
         self.logger.log.info(f"{self.config.config_data}")
 
-        # restart = os.path.join(self.main_script_directory, 'restart.sh')
-        # if os.path.exists('/data/rc.local'):
-        #    subprocess.run(['bash', restart])
-
     def serve_static(self, filename):
         return static_file(filename, root=self.static_dir)
 
@@ -2815,12 +2811,6 @@ class SEUSSWeb:
         discharge_quarters = self._collect_quarter_keys(
             discharge_blocks, target_date
         )
-        # Map (hour, q) -> charge block average price. Used to check
-        # the hard cap against the block average rather than the
-        # individual quarter price.
-        charge_block_avgs = self._collect_quarter_block_avgs(
-            charge_blocks, target_date
-        )
         # Map (hour, q) -> actual per-quarter price (cent/kWh). Used for
         # the hard cap check on quarters that are NOT part of any charge
         # cluster -- otherwise we'd compare against the hourly average,
@@ -3624,29 +3614,6 @@ class SEUSSWeb:
 
         legend_svg += "</svg>"
         return legend_svg
-
-    def calculate_slider_percentages(self, current_soc, solar_expectation):
-        # Normalize the SOC to a value between 0 and 100
-        normalized_soc = min(100, max(0, current_soc))
-
-        # When both SOC and solar expectation are high, adjust the sliders accordingly
-        if normalized_soc > 80 and solar_expectation > 500:  # Define your own threshold values
-            percentage1 = normalized_soc + 20
-            percentage2 = normalized_soc / 2  # Adjust as needed
-        else:
-            # Default behavior
-            percentage1 = normalized_soc
-            percentage2 = normalized_soc * 2
-
-        # Ensure that the calculated values are within the allowed range
-        percentage1 = max(0, min(99, percentage1))
-        percentage2 = max(100, min(200, percentage2))
-
-        # Invert the values to achieve the desired behavior
-        percentage1 = 99 - percentage1
-        percentage2 = 200 - percentage2
-
-        return percentage1, percentage2
 
     def run(self, host='0.0.0.0', port=5000, debug=False):
 

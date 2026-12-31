@@ -284,11 +284,6 @@ class PowerDataHandler:
 
         return self.last_loss_efficiency
 
-    def is_complete(self, phase_set, num_phases):
-        """Checks whether all phases in the set were updated."""
-        required_phases = {f"L{i + 1}" for i in range(num_phases)}
-        return required_phases.issubset(phase_set)
-
     def reset(self, phase_set):
         """Resets the phase set after the calculation completes."""
         phase_set.clear()  # clear all phases in this set
@@ -352,7 +347,6 @@ class PowerConsumptionBase:
         self.last_minute = None
         self.last_value = None  # Last power value in watts
         self.last_grid_value = None
-        self.last_dc_value = 0
         self.last_time = None   # Last timestamp (seconds since epoch)
         self.current_price = 0
         # Shadow-tariff current price (comparison only, e.g. spot
@@ -466,11 +460,9 @@ class PowerConsumptionBase:
         self.pv_estimated_wh_by_day = {}
         self.current_hour = time.localtime(time.time()).tm_hour
         self.current_day = time.localtime(time.time()).tm_yday
-        self.curent_year = time.localtime(time.time()).tm_year
 
         # Initialized variables
         self.P_DC_consumption_Battery = None
-        self.P_DC_inverter_Charger = None
         self.P_AC_consumption_L1 = self.P_AC_consumption_L2 = self.P_AC_consumption_L3 = None
         self.G_AC_consumption_L1 = self.G_AC_consumption_L2 = self.G_AC_consumption_L3 = None
         self.number_of_phases = 3  # Default number of phases, adjust if needed
@@ -1569,7 +1561,6 @@ class PowerConsumptionBase:
         self.last_grid_value = grid_power
         self.last_pv_value = pv_power or 0
         self.last_battery_value = battery_power or 0
-        self.last_dc_value = self.P_DC_consumption_Battery
         self.last_time = timestamp
 
     def _update_battery_session(self, battery_dt_wh, timestamp):
@@ -1986,7 +1977,6 @@ class PowerConsumptionBase:
         self.last_time = time.time()
         self.current_hour = time.localtime(time.time()).tm_hour
         self.current_day = time.localtime(time.time()).tm_yday
-        self.curent_year = time.localtime(time.time()).tm_year
 
     def get_monthly_cost(self, year, month):
         """

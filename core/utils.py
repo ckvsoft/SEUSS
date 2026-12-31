@@ -27,7 +27,7 @@
 
 import base64
 import binascii
-from typing import Dict, List
+from typing import Dict
 import random
 import re
 import operator

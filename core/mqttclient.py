@@ -37,16 +37,12 @@ from core.timeutilities import TimeUtilities
 
 class MqttResult:
     def __init__(self):
-        self.received_topics = set()
         self.results = {}
         self.result = None
 
     def add_value(self, topic, value):
         self.result = value
         self.results[topic] = value
-
-    def has_received_topic(self, topic):
-        return topic in self.received_topics  # `received_values` ist eine Liste oder ein Set von Topics, die bereits eine Antwort erhalten haben
 
 
 from core.statsmanager import StatsManager
@@ -401,10 +397,7 @@ class MqttClient:
         self.subscribers_instance = Subscribers()
 
         if self.mqtt_port == 8883:
-            self.ssl_context = None
-            if self.mqtt_port == 8883:
-                self.ssl_context = Utils.create_ssl_context(self.certificate)
-
+            self.ssl_context = Utils.create_ssl_context(self.certificate)
             if self.ssl_context:
                 self.client.tls_set_context(self.ssl_context)
 
@@ -429,7 +422,6 @@ class MqttClient:
     def on_message(self, client, userdata, msg):
         topic = msg.topic
         payload = msg.payload.decode('utf-8')
-        self.subscribers_instance.received_topics.add(topic)
         self.logger.log.debug(f"Received message on topic {topic}: {payload}")
         self.subscribers_instance.add_value(topic, payload)
         self.response_payload = payload
@@ -458,7 +450,6 @@ class MqttClient:
                 self.logger.log.error("Failed to connect to the MQTT broker.")
                 return 1
 
-            # self.client.loop_start()
 
             # Set up subscriptions for the given topics
             for query_topic in query_topics:
@@ -502,7 +493,6 @@ class MqttClient:
             self.logger.log.debug("Finish subcribe ...")
             # Ressourcen freigeben
             self.client.unsubscribe("#")
-            # self.client.loop_stop()
             # self.disconnect()
 
         return result
@@ -520,7 +510,6 @@ class MqttClient:
             if not self.connect():
                 return 1
 
-            # self.client.loop_start()
 
             start_time = time.time()
             while not self.flag_connected:
@@ -555,7 +544,6 @@ class MqttClient:
         finally:
             self.logger.log.debug("Finish subcribe ...")
             self.client.unsubscribe("#")
-            # self.client.loop_stop()
             # self.disconnect()
 
         return result
@@ -571,7 +559,6 @@ class MqttClient:
             if not self.connect():
                 return 1
 
-            # self.client.loop_start()
 
             start_time = time.time()
 
@@ -594,7 +581,6 @@ class MqttClient:
 
         finally:
             self.logger.log.debug("Finish subcribe ...")
-            # self.client.loop_stop()
             # self.disconnect()
 
         return result

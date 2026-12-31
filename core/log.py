@@ -2,7 +2,6 @@ import logging
 from logging.handlers import RotatingFileHandler
 import sys
 import os
-import inspect
 from datetime import datetime
 
 from core.config import Config

@@ -371,8 +371,6 @@ class SEUSS:
                 # the power-consumption instance may not exist yet).
                 self._backfill_shadow_costs()
 
-            # if essunit is not None:
-            #    essunit.get_data()
             inverter_sum_today_wh = self.process_solar_data(essunit)
             self.process_solar_forecast(inverter_sum_today_wh)
             if self.items.get_item_count() > 0:
@@ -1459,15 +1457,6 @@ class SEUSS:
             time.sleep(sleeptime)
         else:
             self.no_data[0] = 0  # Aktualisiere die verpackte Variable
-
-    def handle_time_to_next_hour(self, current_time):
-        next_hour = (current_time + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-        time_to_next_hour = int((next_hour - current_time).total_seconds())
-        self.logger.log.info(f"Next price check at {next_hour.strftime('%H:%M')}")
-        if self.items:
-            self.logger.log.info(
-                f"Current Spotmarket: {self.items.current_market_name}, failback: {self.items.failback_market_name}")
-        time.sleep(max(0, time_to_next_hour + 2))
 
     def graceful_exit(self, signum, frame):
         print("\r   ")  # clear ^C

@@ -35,9 +35,6 @@ from design_patterns.singleton import Singleton
 
 
 class StatsManager(Singleton):
-    max_entries = 24 * 3
-    download_times = []
-    power_events = {'on': [], 'off': []}
     main_script_path = os.path.abspath(sys.argv[0])
     main_script_directory = os.path.dirname(main_script_path)
     # SEUSS_STATUS_PATH overrides the location (Docker test runs mount
@@ -115,7 +112,6 @@ class StatsManager(Singleton):
 
     @classmethod
     def insert_new_daily_status_data(cls, group, key, value, save_data=True):
-        # cls.cleanup_old_entries(group)  # Clean up old entries before inserting new data
 
         date_key = f"date_{key}"
         today = datetime.now().strftime('%Y-%m-%d')
@@ -168,29 +164,6 @@ class StatsManager(Singleton):
         cls.save_data() if save_data else None
 
     @classmethod
-    def insert_peek_data(cls, key, value, save_data=True):
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            return
-
-        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-        if 'peek' not in cls.data:
-            cls.data['peek'] = {}
-
-        if key in cls.data['peek']:
-            existing_value = cls.data['peek'][key]['value']
-            if existing_value < value:
-                cls.data['peek'][key] = {'value': value, 'timestamp': now}
-            else:
-                return round(existing_value, 2), cls.data['peek'][key]['timestamp']
-        else:
-            cls.data['peek'][key] = {'value': value, 'timestamp': now}
-
-        cls.save_data() if save_data else None
-
-        return round(value, 2), now
-
-    @classmethod
     def update_percent_status_data(cls, group, key, new_value, max_count=1000, save_data=True):
         if not isinstance(new_value, (int, float)) or isinstance(new_value, bool):
             return None
@@ -226,31 +199,6 @@ class StatsManager(Singleton):
         return round(value, 2)
 
     @classmethod
-    def calculate_factor(cls, value1, value2):
-        if value1 == 0:
-            return None
-        return value2 / value1
-
-    @classmethod
-    def cleanup_old_entries(cls, group_to_cleanup, save_data=True):
-        today = datetime.now().strftime('%Y-%m-%d')
-
-        if group_to_cleanup in cls.data:
-            entries_to_delete = []
-
-            for key, entry in cls.data[group_to_cleanup].items():
-                if key.startswith('date_'):
-                    entry_date = entry
-                    if entry_date != today:
-                        entries_to_delete.append(key.replace('date_', ''))
-                        entries_to_delete.append(key)
-
-            for entry_key in entries_to_delete:
-                del cls.data[group_to_cleanup][entry_key]
-
-            cls.save_data() if save_data else None
-
-    @classmethod
     def remove_data(cls, group, key, save_data=True):
         if group in cls.data and key in cls.data[group]:
             del cls.data[group][key]
@@ -272,26 +220,4 @@ class StatsManager(Singleton):
     def get_data(cls, group, key):
         group_data = cls.data.get(group, {})
         return group_data.get(key, None)
-
-    @classmethod
-    def track_download_time(cls, download_time):
-        if len(cls.download_times) >= cls.max_entries:
-            oldest_key = next(iter(cls.download_times))
-            del cls.download_times[oldest_key]
-        cls.download_times.append({'timestamp': datetime.now(), 'time': download_time})
-
-    @classmethod
-    def track_power_event(cls, event_type, price):
-        if event_type in cls.power_events:
-            if len(cls.power_events[event_type]) >= cls.max_entries:
-                cls.power_events[event_type].pop(0)
-            cls.power_events[event_type].append({'timestamp': datetime.now(), 'price': price})
-
-    @classmethod
-    def get_total_download_time(cls):
-        return sum(entry['time'] for entry in cls.download_times)
-
-    @classmethod
-    def get_power_events(cls, event_type):
-        return cls.power_events.get(event_type, [])
 

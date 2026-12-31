@@ -29,11 +29,9 @@
 import json
 from datetime import datetime, timedelta, timezone
 
-import socket
 import requests
 from requests.exceptions import ConnectionError, RequestException
 
-from core.utils import Utils
 from spotmarket.abstract_classes.item import Item
 from spotmarket.abstract_classes.marketdata import MarketData
 

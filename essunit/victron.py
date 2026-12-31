@@ -619,19 +619,6 @@ class Victron(ESSUnit):
         except (TypeError, ValueError) as e:
             self.logger.log.error(f"Error: {e}")
 
-    def hub4_available(self):
-        """
-        True when the hub4 ESS control service answered (RAM override
-        registers /Overrides/* available). Probed via the subscribed
-        ProductName item; retried until it answers either way, so slow
-        brokers are not misdetected as "old firmware".
-        """
-        if self._hub4_available is None:
-            name = self._process_result(self.subsribers.get('Hub4', 'ProductName'))
-            if name is not None:
-                self._hub4_available = True
-        return bool(self._hub4_available)
-
     def _publish_many(self, topic_values):
         """
         Batch publish through ONE mqtt connection. _publish() opens a
