@@ -622,6 +622,10 @@ class SEUSSWeb:
         legend_svg = self.generate_legend_svg()
 
         if as_json:
+            # No-store like the index page: a cached chart response used to
+            # keep old hour colours / missing tomorrow bars visible until a
+            # manual page reload.
+            response.set_header('Cache-Control', 'no-store')
             response.content_type = 'application/json'
             return json.dumps({
                 "today_chart": chart_svg,

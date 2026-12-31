@@ -156,30 +156,38 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
         let lastUpdatedHour = -1;  // Flag für die letzte aktualisierte Stunde
         let lastChartsRefreshMs = 0;  // Zeitstempel des letzten Chart-Refresh
 
+        // Chart-Refresh (Fix 2026-12-31, WS-Trigger):
+        // Der WS sendet sekündlich den Live-Snapshot, aber KEINE Charts --
+        // die Balken muessen weiterhin /get_charts holen. Das alte
+        // `minute === 0` im 1-s-Timer verpasste bei gedrosselten Tabs
+        // das Fenster und liess die Balken stundenlang alt. Jetzt trig-
+        // gert jede WS-Nachricht den Refresh (30 s Drossel), der 1-s-
+        // Timer bleibt Fallback (5 min / Stundenwechsel) und das Wecken
+        // eines Tabs holt sofort nach.
+        function refreshChartsIfDue(minIntervalMs) {
+            const now = Date.now();
+            if (now - lastChartsRefreshMs > minIntervalMs) {
+                lastChartsRefreshMs = now;
+                lastUpdatedHour = new Date().getHours();
+                updateCharts();
+            }
+        }
+
         setInterval(function () {
             var currentDate = new Date();
             document.getElementById('datetime').innerHTML = 'Current date and time: ' + currentDate;
 
             var currentHour = currentDate.getHours();
-
-            // Chart-Refresh ohne 1-Minuten-Fenster (Fix 2026-12-31):
-            // das alte `minute === 0` musste die exakte Minute 0
-            // treffen -- ein im Hintergrund gedrosselter Browser-Tab
-            // (Timer laufen dort nur noch minütlich/seltener)
-            // übersprang das Fenster komplett, und die Balken blie-
-            // ben stundenlang alt ("schon in billigen Stunden").
-            // Stattdessen: Laden, wenn die STUNDE wechselt oder der
-            // letzte Refresh mehr als 5 Minuten her ist -- das holt
-            // nach Tab-Wecken sofort nach und ist fensterunabhän-
-            // gig (gleiche Latch-Lösung wie am Server).
-            if (currentHour !== lastUpdatedHour ||
-                    Date.now() - lastChartsRefreshMs > 300000) {
-                updateCharts();
-                lastUpdatedHour = currentHour;
-                lastChartsRefreshMs = Date.now();
-            }
+            refreshChartsIfDue(currentHour !== lastUpdatedHour ? 0 : 300000);
 
         }, 1000); // Jede Sekunde laufen lassen
+
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) refreshChartsIfDue(0);
+        });
+        window.addEventListener('pageshow', function () {
+            refreshChartsIfDue(0);
+        });
 
         function connectWebSocket() {
             // If we've burned through all candidates without ever
@@ -208,6 +216,8 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
 
             ws.onmessage = function (event) {
                 console.log('Message from server:', event.data);
+                // WS-Takt als zuverlaessiger Chart-Trigger (30 s Drossel).
+                refreshChartsIfDue(30000);
 
                 try {
                     const data = JSON.parse(event.data);
@@ -331,7 +341,7 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
 
         function updateCharts() {
             console.log('fetch /get_charts');
-            fetch('{{base_path}}/get_charts')  // Unified API endpoint
+            fetch('{{base_path}}/get_charts', { cache: 'no-store' })  // Unified API endpoint
                 .then(response => response.json())  // Parse JSON response
                 .then(data => {
                     if (data.today_chart !== undefined) {
@@ -351,7 +361,7 @@ Update bereits angefordert – wird in Kuerze auf dem Host ausgefuehrt …
                 })
                 .catch(error => console.error("Error updating charts:", error));
 
-            console.log("Charts updated at full hour");
+            console.log("Charts refreshed");
         }
 
         // ---- Manual grid overlay slider ----
