@@ -112,6 +112,17 @@ class GridDemandTracker:
                     self.block_wh = float(stored_wh)
         except (TypeError, ValueError):
             self.month_peak_w = 0.0
+        self._check_month()
+
+    def _check_month(self):
+        """Reset the monthly demand peak on a calendar-month boundary.
+
+        Called at construction AND on every live feed()/get_status():
+        checking only in _load() left December's peak alive all through
+        January when SEUSS ran across New Year without a restart
+        (observed 2027-01-01: 5.19 kW from December disabled the
+        5 kW soft bonus tier although January's own peak was 3.44 kW).
+        """
         current = time.strftime("%Y-%m")
         if self.month_key != current:
             # New month: the demand charge resets with the calendar
@@ -159,6 +170,7 @@ class GridDemandTracker:
         advances. Gaps > 60 s are a restart/pause, not a measurement:
         the baseline is refreshed instead of inventing energy.
         """
+        self._check_month()
         try:
             power_w = max(0.0, float(power_w))
         except (TypeError, ValueError):
@@ -235,6 +247,7 @@ class GridDemandTracker:
     def get_status(self, now=None):
         """Live read-only snapshot for the API: the running quarter
         average, seconds left in the quarter, and the monthly peak."""
+        self._check_month()
         now = now or time.time()
         elapsed = 0.0
         if self.block_start_ts is not None:
