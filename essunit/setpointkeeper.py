@@ -275,6 +275,11 @@ class SetpointKeeper:
         # cannot follow fast enough) and presets the target above it;
         # decays slowly when the grid imports -- see MODE_HOLD/_run.
         self._hold_bias_w = 0.0
+        # Live-export cancellation (W) for the grid-neutral HOLD:
+        # latches a small POSITIVE import override while the measured
+        # grid sum is exporting (DC-side losses / phase imbalance the
+        # house-PV estimate misses), releases slowly otherwise.
+        self._export_cancel_w = 0.0
         self._grid_dips = []  # [(ts, grid_net)] rolling 120s window
         # True while the tariff's charge block (cheap hours) is active:
         # HOLD covers the house load from the grid so every PV surplus
@@ -627,6 +632,28 @@ class SetpointKeeper:
                     pv = self._sum(self._pv_topics, "pv")
                     target = min(self._hold_bias_w,
                                  max(0.0, house - pv))
+                    # Export cancellation via the OVERRIDE (user rule
+                    # 2027-01-02): the SD MaxDischargePower gate only
+                    # gates the pack (house supply / grid charging),
+                    # it is NOT the setpoint. With the gate closed the
+                    # pack cannot absorb a PV surplus, and the keeper's
+                    # house-PV estimate misses DC-side consumption and
+                    # phase imbalance -- a 0 W override then leaves
+                    # ~40-70 W going into the grid (Quaxy: L1 -100 W,
+                    # L2+L3 +55..75 W). Latch a small positive import
+                    # target ONLY while the LIVE grid sum is actually
+                    # exporting (> 5 W), release 2 W/tick otherwise:
+                    # never a blind bias, so the expensive-hour
+                    # "Ladegeist" guard above stays intact.
+                    cancel = getattr(self, "_export_cancel_w", 0.0)
+                    if grid_net is not None and grid_net < -5.0:
+                        want = min(250.0, (-grid_net) * 1.05)
+                        if want > cancel:
+                            cancel = want
+                    else:
+                        cancel = max(0.0, cancel - 2.0)
+                    self._export_cancel_w = cancel
+                    target += cancel
 
             # Peak-shaving: when the battery may shave and the load alone
             # would push the grid import over the effective cap, lower
